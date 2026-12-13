@@ -33,8 +33,8 @@
 
 #define MATES      8
 #define CX         120
-#define CY         118
-#define R          62
+#define CY         128
+#define R          58
 #define REFRESH_MS 1000
 #define MOVING_CKN 150 // below 2.8 km/h the GPS course is noise
 #define RAD        0.017453292519943295
@@ -282,7 +282,7 @@ static void draw_radar(uint32_t scale, int turn)
 // the map with the mates on it; those outside are shown on its edge
 static void draw_map(uint32_t radius, int turn)
 {
-    const int x = WIDGET_SAFE, y = 46, w = FB_WIDTH - (2 * WIDGET_SAFE), h = 168;
+    const int x = WIDGET_SAFE, y = 62, w = FB_WIDTH - (2 * WIDGET_SAFE), h = 136;
     const int32_t cx = x + w / 2, cy = y + h / 2;
     char number[2] = {0, 0};
 
@@ -324,10 +324,34 @@ static const char *relative(int bearing)
     return text(where[r / 90]);
 }
 
+// the selected mate: name and age, then distance, direction and where that is from our heading
+static void draw_mate(void)
+{
+    const mate_t *m = &mates[selected];
+    char buffer[64];
+    char distance[16];
+    unsigned age = (unsigned)((m->age_s < 60u) ? m->age_s : (m->age_s / 60u));
+
+    card_draw(202, 252, CARD_RADIUS, true, theme_colour(THEME_COLOUR_WARNING));
+    snprintf(buffer, sizeof(buffer), text(TEXT_TEAM_AGO_FMT), age, (m->age_s < 60u) ? "s" : "min");
+    draw_text(222, 208, buffer, &font_roboto14, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
+    snprintf(buffer, sizeof(buffer), "%d  %s", selected + 1, m->name);
+    draw_text_fitted(26, 206, buffer, &font_roboto17_bold, 130, THEME_COLOUR_WARNING);
+    position_format_metres(distance, sizeof(distance), m->metres, false);
+    snprintf(buffer, sizeof(buffer), "%s %s", distance, compass_direction(m->bearing));
+    draw_text(26, 225, buffer, &font_roboto20, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+    if (heading >= 0) {
+        const char *where = relative(m->bearing);
+        int32_t width = font_text_width(&font_roboto14, where) + 12;
+
+        draw_chip(224 - width, 226, 22, where, &font_roboto14, THEME_COLOUR_BACKGROUND, THEME_COLOUR_RX);
+    }
+}
+
 static void draw(void)
 {
     bars_status_t bar = {0};
-    char buffer[64];
+    char buffer[48];
     char distance[16];
     uint32_t scale = zoom_step ? zooms[zoom_step] : scale_metres();
     int turn = (heading < 0) ? 0 : heading;
@@ -342,8 +366,10 @@ static void draw(void)
     bar.item1_bold = true;
     bar.item2 = (gps.fix ? (gps.fix_3d ? "3D" : "2D") : text(TEXT_UI_NO_FIX));
     bars_draw_status(&bar);
+    header_line_draw(HEADER_LINE_Y, text(TEXT_TEAM), NULL);
     position_format_metres(distance, sizeof(distance), scale, false);
-    header_line_draw(HEADER_LINE_Y, text(TEXT_TEAM), distance);
+    chip_draw(FB_WIDTH - WIDGET_SAFE - chip_width(ICONS_COUNT, distance, &font_roboto14), 36, distance, &font_roboto14,
+              THEME_COLOUR_ACCENT, false);
 
     if (has_map) {
         draw_map(scale, turn);
@@ -351,58 +377,32 @@ static void draw(void)
         draw_radar(scale, turn);
     }
 
-    if ((count > 0) && has_map) {
-        const mate_t *m = &mates[selected];
-
-        position_format_metres(distance, sizeof(distance), m->metres, false);
-        snprintf(buffer, sizeof(buffer), "%d %s  %s %s", selected + 1, m->name, distance,
-                 compass_direction(m->bearing));
-        draw_text(CX, 217, buffer, &font_roboto17, FONT_ALIGN_CENTER, THEME_COLOUR_WARNING);
-        if (heading >= 0) {
-            draw_text(CX, 236, relative(m->bearing), &font_roboto17, FONT_ALIGN_CENTER, THEME_COLOUR_RX);
-        }
-        if (m->age_s < 60u) {
-            snprintf(buffer, sizeof(buffer), text(TEXT_TEAM_AGO_FMT), (unsigned)m->age_s, "s");
-        } else {
-            snprintf(buffer, sizeof(buffer), text(TEXT_TEAM_AGO_FMT), (unsigned)(m->age_s / 60u), "min");
-        }
-        draw_text(CX, 254, buffer, &font_roboto14, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_SECOND);
-    } else if (count > 0) {
-        const mate_t *m = &mates[selected];
-
-        position_format_metres(distance, sizeof(distance), m->metres, false);
-        snprintf(buffer, sizeof(buffer), "%d  %s", selected + 1, m->name);
-        draw_text(CX, 190, buffer, &font_roboto17, FONT_ALIGN_CENTER, THEME_COLOUR_WARNING);
-        snprintf(buffer, sizeof(buffer), "%s %s", distance, compass_direction(m->bearing));
-        draw_text(CX, 208, buffer, &font_roboto20, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT);
-        if (heading >= 0) {
-            draw_text(CX, 232, relative(m->bearing), &font_roboto17, FONT_ALIGN_CENTER, THEME_COLOUR_RX);
-        }
-        if (m->age_s < 60u) {
-            snprintf(buffer, sizeof(buffer), text(TEXT_TEAM_AGO_FMT), (unsigned)m->age_s, "s");
-        } else {
-            snprintf(buffer, sizeof(buffer), text(TEXT_TEAM_AGO_FMT), (unsigned)(m->age_s / 60u), "min");
-        }
-        draw_text(CX, 252, buffer, &font_roboto14, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_SECOND);
+    if (count > 0) {
+        draw_mate();
     } else {
-        draw_text(CX, has_map ? 228 : 204, text(own_known ? TEXT_TEAM_NOBODY : TEXT_UI_NO_FIX), &font_roboto17, FONT_ALIGN_CENTER,
+        card_draw(202, 252, CARD_RADIUS, false, 0);
+        draw_text(CX, 217, text(own_known ? TEXT_TEAM_NOBODY : TEXT_UI_NO_FIX), &font_roboto17, FONT_ALIGN_CENTER,
                   THEME_COLOUR_TEXT_SECOND);
     }
 
-    if (send_failed) {
-        draw_text(CX, 270, text(TEXT_TEAM_NOT_SENT), &font_roboto14, FONT_ALIGN_CENTER, THEME_COLOUR_WARNING);
-    } else if (!listening) {
-        draw_text(CX, 270, text(TEXT_TEAM_LISTEN_OFF), &font_roboto14, FONT_ALIGN_CENTER, THEME_COLOUR_WARNING);
+    if (send_failed || !listening) {
+        card_draw(255, 279, CARD_RADIUS, false, 0);
+        draw_text(CX, 259, text(send_failed ? TEXT_TEAM_NOT_SENT : TEXT_TEAM_LISTEN_OFF), &font_roboto14,
+                  FONT_ALIGN_CENTER, THEME_COLOUR_WARNING);
     } else {
         char every[12];
+        int32_t x;
 
         if (auto_step == 0) {
             snprintf(every, sizeof(every), "%s", text(TEXT_OFF));
         } else {
             snprintf(every, sizeof(every), "%u min", (unsigned)auto_minutes[auto_step]);
         }
-        snprintf(buffer, sizeof(buffer), text(TEXT_TEAM_AUTO_FMT), every, (unsigned)extra_options_dtmf_sender_id());
-        draw_text(CX, 270, buffer, &font_roboto14, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_DIM);
+        snprintf(buffer, sizeof(buffer), text(TEXT_TEAM_AUTO_CHIP_FMT), every);
+        chip_draw(WIDGET_SAFE, 255, buffer, &font_roboto14, THEME_COLOUR_ACCENT, false);
+        snprintf(buffer, sizeof(buffer), text(TEXT_TEAM_NUMBER_FMT), (unsigned)extra_options_dtmf_sender_id());
+        x = FB_WIDTH - WIDGET_SAFE - chip_width(ICONS_COUNT, buffer, &font_roboto14);
+        chip_draw(x, 255, buffer, &font_roboto14, THEME_COLOUR_ACCENT, false);
     }
     bars_draw_keys(text(TEXT_TEAM_SEND), text(TEXT_UI_BACK));
 }

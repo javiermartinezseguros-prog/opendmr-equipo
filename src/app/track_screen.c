@@ -20,8 +20,8 @@
 #include "track_screen.h"
 
 #define REFRESH_MS 2000
-#define MAP_Y      46
-#define MAP_H      184
+#define MAP_Y      64
+#define MAP_H      162
 
 static const uint16_t zooms[] = {100, 200, 500, 1000, 2000, 5000}; // metres to the side edge
 static uint8_t zoom_step = 2;
@@ -86,16 +86,23 @@ static void draw(void)
     char buffer[48];
     char distance[16];
     bool position = gps.fix && gps.has_position;
-    const int x = WIDGET_SAFE, w = FB_WIDTH - (2 * WIDGET_SAFE);
+    bool recording = track_recording();
+    const int x = WIDGET_SAFE + 2, w = FB_WIDTH - (2 * WIDGET_SAFE) - 4;
+    text_id_t state = track_full() ? TEXT_TRACK_FULL : (recording ? TEXT_TRACK_ON : TEXT_TRACK_OFF);
+    theme_colour_t box = track_full() ? THEME_COLOUR_WARNING : (recording ? THEME_COLOUR_TX : THEME_COLOUR_OFF);
 
     bar.state = (gps.fix ? BARS_RECEIVING : BARS_IDLE);
     bar.item1 = "GPS";
     bar.item1_bold = true;
     bar.item2 = (gps.fix ? (gps.fix_3d ? "3D" : "2D") : text(TEXT_UI_NO_FIX));
     bars_draw_status(&bar);
+    header_line_draw(HEADER_LINE_Y, text(TEXT_TRACK), NULL);
     position_format_metres(distance, sizeof(distance), zooms[zoom_step], false);
-    header_line_draw(HEADER_LINE_Y, text(TEXT_TRACK), distance);
+    chip_draw(FB_WIDTH - WIDGET_SAFE - chip_width(ICONS_COUNT, distance, &font_roboto14), 36, distance, &font_roboto14,
+              THEME_COLOUR_ACCENT, false);
 
+    // the map, the route and us, the recording state over its corner
+    card_draw(62, 228, CARD_RADIUS, false, 0);
     if (position) {
         int32_t lat = gps.latitude * 10, lon = gps.longitude * 10;
 
@@ -103,21 +110,29 @@ static void draw(void)
         map_view_track(lat, lon, zooms[zoom_step], 0, x, MAP_Y, w, MAP_H);
         draw_fill_circle(x + w / 2, MAP_Y + MAP_H / 2, 4 * 5, THEME_COLOUR_WARNING);
     } else {
-        draw_text(FB_WIDTH / 2, 130, text(TEXT_UI_NO_FIX), &font_roboto17, FONT_ALIGN_CENTER,
+        draw_text(FB_WIDTH / 2, 136, text(TEXT_UI_NO_FIX), &font_roboto17, FONT_ALIGN_CENTER,
                   THEME_COLOUR_TEXT_SECOND);
     }
+    draw_chip(16, 68, 22, text(state), &font_roboto14,
+              (box == THEME_COLOUR_OFF) ? THEME_COLOUR_TEXT : THEME_COLOUR_WHITE, box);
 
-    position_format_metres(distance, sizeof(distance), track_metres(), false);
-    snprintf(buffer, sizeof(buffer), "%s  %u pts", distance, (unsigned)track_points());
-    draw_text(FB_WIDTH / 2, 236, buffer, &font_roboto17, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT);
-    draw_text(FB_WIDTH / 2, 258,
-              text(track_full() ? TEXT_TRACK_FULL : (track_recording() ? TEXT_TRACK_ON : TEXT_TRACK_OFF)),
-              &font_roboto14, FONT_ALIGN_CENTER,
-              (track_recording() ? THEME_COLOUR_RX : THEME_COLOUR_TEXT_DIM));
-    draw_text(FB_WIDTH / 2, 276, text(confirm_erase ? TEXT_TRACK_CONFIRM : TEXT_TRACK_ERASE), &font_roboto12,
-              FONT_ALIGN_CENTER, confirm_erase ? THEME_COLOUR_WARNING : THEME_COLOUR_TEXT_DIM);
+    if (confirm_erase) {
+        card_draw(232, 278, CARD_RADIUS, true, theme_colour(THEME_COLOUR_WARNING));
+        draw_text(FB_WIDTH / 2, 247, text(TEXT_TRACK_CONFIRM), &font_roboto14, FONT_ALIGN_CENTER,
+                  THEME_COLOUR_WARNING);
+    } else {
+        card_box_draw(WIDGET_SAFE, 232, 106, 46, CARD_RADIUS, recording, theme_colour(THEME_COLOUR_RX));
+        draw_text(26, 236, text(TEXT_TRACK_DISTANCE), &font_roboto12, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_DIM);
+        position_format_metres(distance, sizeof(distance), track_metres(), false);
+        draw_text(26, 252, distance, &font_roboto20, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+        card_box_draw(122, 232, 108, 46, CARD_RADIUS, false, 0);
+        draw_text(134, 236, text(TEXT_TRACK_POINTS), &font_roboto12, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_DIM);
+        snprintf(buffer, sizeof(buffer), "%u", (unsigned)track_points());
+        draw_text(134, 252, buffer, &font_roboto20, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+        draw_text(222, 236, text(TEXT_TRACK_ERASE), &font_roboto12, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
+    }
 
-    bars_draw_keys(text(track_recording() ? TEXT_TRACK_STOP : TEXT_TRACK_RECORD), text(TEXT_UI_BACK));
+    bars_draw_keys(text(recording ? TEXT_TRACK_STOP : TEXT_TRACK_RECORD), text(TEXT_UI_BACK));
 }
 
 const ui_screen_t track_screen = {

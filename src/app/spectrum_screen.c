@@ -31,8 +31,8 @@
 #define BINS       110
 #define BIN_W      2   // pixels per bin: 220 wide
 #define PLOT_X     10
-#define PLOT_Y     72
-#define PLOT_H     150
+#define PLOT_Y     66
+#define PLOT_H     138
 #define DBM_TOP    (-50)
 #define DBM_BOTTOM (-130)
 #define SETTLE_MS  60
@@ -172,16 +172,35 @@ static int y_of_dbm(int dbm)
 
 static void draw(void)
 {
+    static const int16_t grid[] = {-70, -90, -110};
     bars_status_t bar = {0};
     char text_line[48];
     int strongest = -1;
     int i;
     uint32_t frequency;
+    int32_t marker_x = PLOT_X + (marker * BIN_W);
+    const char *step = step_names[step_index];
 
     bars_draw_status(&bar);
-    header_line_draw(HEADER_LINE_Y, text(TEXT_SPECTRUM), step_names[step_index]);
+    header_line_draw(HEADER_LINE_Y, text(TEXT_SPECTRUM), NULL);
+    chip_draw(FB_WIDTH - WIDGET_SAFE - chip_width(ICONS_COUNT, step, &font_roboto14), 36, step, &font_roboto14,
+              THEME_COLOUR_ACCENT, false);
 
-    // The bars, the marker's one in the accent colour; bins not measured yet stay empty
+    // the plot: the level lines, where the marker is, the bars, the marker's one in the accent colour; bins not
+    // measured yet stay empty
+    card_draw(62, 212, CARD_RADIUS, false, 0);
+    for (i = 0; i < 3; i++) {
+        int y = y_of_dbm(grid[i]);
+
+        for (int x = PLOT_X + 2; x < (PLOT_X + (BINS * BIN_W) - 2); x += 6) {
+            draw_hline(x, y, 3, THEME_COLOUR_LINE);
+        }
+        snprintf(text_line, sizeof(text_line), "%d", grid[i]);
+        draw_text(226, y - 13, text_line, &font_roboto12, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
+    }
+    for (int y = PLOT_Y; y < (PLOT_Y + PLOT_H); y += 6) {
+        draw_fill_rect(marker_x, y, 1, 3, THEME_COLOUR_ACCENT);
+    }
     for (i = 0; i < BINS; i++) {
         int top;
 
@@ -195,30 +214,29 @@ static void draw(void)
             strongest = i;
         }
     }
-    draw_hline(PLOT_X, PLOT_Y + PLOT_H, BINS * BIN_W, THEME_COLOUR_LINE);
     // The sweep position
     draw_fill_rect(PLOT_X + (bin * BIN_W), PLOT_Y + PLOT_H + 2, BIN_W, 3, THEME_COLOUR_WARNING);
 
     // The marker's frequency and level
     frequency = bin_frequency(marker);
+    card_draw(215, 256, CARD_RADIUS, true, theme_colour(THEME_COLOUR_ACCENT));
     digit_entry_format_frequency(frequency, text_line, sizeof(text_line));
-    draw_text(WIDGET_SAFE, PLOT_Y + PLOT_H + 10, text_line, &font_roboto20, FONT_ALIGN_LEFT, THEME_COLOUR_ACCENT);
+    draw_text(26, 223, text_line, &font_roboto24_bold, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
     if (level[marker] != 0) {
         snprintf(text_line, sizeof(text_line), "%d dBm", dbm_of(level[marker], frequency));
-        draw_text(FB_WIDTH - WIDGET_SAFE, PLOT_Y + PLOT_H + 10, text_line, &font_roboto20, FONT_ALIGN_RIGHT,
-                  THEME_COLOUR_TEXT);
+        draw_text(222, 227, text_line, &font_roboto17_bold, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_LABEL);
     }
     // The strongest bin of the sweep
+    card_draw(259, 280, CARD_RADIUS, false, 0);
     if (strongest >= 0) {
         char freq_text[32];
 
         digit_entry_format_frequency(bin_frequency(strongest), freq_text, sizeof(freq_text));
         snprintf(text_line, sizeof(text_line), text(TEXT_SPECTRUM_PEAK_FMT), freq_text,
                  dbm_of(level[strongest], bin_frequency(strongest)));
-        draw_text(WIDGET_SAFE, PLOT_Y + PLOT_H + 36, text_line, &font_roboto17, FONT_ALIGN_LEFT,
-                  THEME_COLOUR_TEXT_SECOND);
+        draw_text(FB_WIDTH / 2, 261, text_line, &font_roboto14, FONT_ALIGN_CENTER, THEME_COLOUR_RX);
     }
-    bars_draw_keys("< >", text(TEXT_UI_BACK));
+    bars_draw_keys(text(TEXT_SPECTRUM_MOVE), text(TEXT_UI_BACK));
 }
 
 const ui_screen_t spectrum_screen = {

@@ -49,13 +49,14 @@
 #include "nxdn_radio.h"
 #include "dmr.h"
 #include "diag_screen.h"
+#include "systime.h"
 #include "channel_details.h"
 #include "channel_screen.h"
 #include "vfo_screen.h"
 
 #define REFRESH_MS 250
-#define ROW_Y      66  // first row's top
-#define ROW_H      23
+#define ROW_Y      65  // first row's top, inside the data card
+#define APPLIED_MS 3000 // how long what a fix did stays
 #define WEAK_DBM   (-105) // below this nothing can be expected to decode
 #define SIGNAL_DBM (-95)  // at or above this a signal should be enough, if it is the kind the radio can get
 
@@ -103,7 +104,9 @@ static codeplug_channel_t current_channel;   // the last one radio_get_channel()
 static bool have_channel;
 static bool monitor_ours; // Monitor was turned on by this screen's SK1 (not the user, elsewhere): leave() turns it off
 static char applied_text[48]; // set by fix_screen(), shown instead of the usual hint for a few redraws
-static uint8_t applied_shown; // redraws left to show it
+static bool applied_shown;    // applied_text instead of the verdict (OWN: by time, not counted in draw())
+static uint32_t applied_ms;
+static int row_h = 20;        // the rows' pitch: less with many of them
 
 // handle() (below) needs this before its per-mode implementations (further down) are in scope
 static bool verdict(const view_t *v, char *line1, char *line2, size_t size, fix_t *fix);
@@ -189,7 +192,7 @@ static void enter(void *arg)
 {
     (void)arg;
     reset_counters();
-    applied_shown = 0;
+    applied_shown = false;
     monitor_ours = false;
     read_view(&shown);
     ui_timer_start(REFRESH_MS);
@@ -222,7 +225,8 @@ static void fix_screen(fix_t fix)
         radio_monitor(on ? &current_channel : NULL);
         monitor_ours = on;
         snprintf(applied_text, sizeof(applied_text), "%s", text(on ? TEXT_DIAG_FM_MONITOR_ON : TEXT_DIAG_FM_MONITOR_OFF));
-        applied_shown = 8; // ~2 s at REFRESH_MS
+        applied_shown = true;
+        applied_ms = systime_get_ms();
         return;
     }
     edit = current_channel;
@@ -256,7 +260,8 @@ static void fix_screen(fix_t fix)
             codeplug_write_channel(ref, target);
         }
         snprintf(applied_text, sizeof(applied_text), "%s", text(TEXT_DIAG_P25_APPLIED_TRUNK));
-        applied_shown = 8;
+        applied_shown = true;
+    applied_ms = systime_get_ms();
         return;
     }
     case FIX_LOCK_RAN:
@@ -270,7 +275,8 @@ static void fix_screen(fix_t fix)
         return;
     }
     radio_set_channel(&edit);
-    applied_shown = 8;
+    applied_shown = true;
+    applied_ms = systime_get_ms();
 }
 
 static bool handle(const ui_event_t *ev)
@@ -283,6 +289,10 @@ static bool handle(const ui_event_t *ev)
         changed = (memcmp(&now, &shown, sizeof(now)) != 0);
         shown = now;
         ui_timer_start(REFRESH_MS);
+        if (applied_shown && ((systime_get_ms() - applied_ms) >= APPLIED_MS)) {
+            applied_shown = false;
+            changed = true;
+        }
         return changed;
     }
     if (ev->type == UI_EVENT_DATA) {
@@ -466,10 +476,17 @@ static bool verdict(const view_t *v, char *line1, char *line2, size_t size, fix_
 
 static void row(int index, const char *label, const char *value, theme_colour_t colour)
 {
-    int32_t y = ROW_Y + (index * ROW_H);
+    int32_t y = ROW_Y + (index * row_h);
+    int32_t label_w = font_text_width(&font_roboto14, label);
 
-    draw_text(WIDGET_SAFE, y, label, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-    draw_text(FB_WIDTH - WIDGET_SAFE, y, value, &font_roboto17, FONT_ALIGN_RIGHT, colour);
+    if (index > 0) {
+        separator_draw(18, y - 2, FB_WIDTH - 36);
+    }
+    draw_text(18, y + 1, label, &font_roboto14, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_DIM);
+    // a long value in the smaller font rather than over its label
+    draw_text(222, y, value,
+              (font_text_width(&font_roboto17, value) <= (196 - label_w)) ? &font_roboto17 : &font_roboto14,
+              FONT_ALIGN_RIGHT, colour);
 }
 
 // Draws this mode's rows (after row 0, "Signal", already drawn); returns how many it drew in total (1 ..)
@@ -579,6 +596,14 @@ static int rows_dmr(const view_t *v)
     return 4;
 }
 
+// up to two lines, so a long sentence is not cut at the screen's edge
+static void sentence(const char *string, int32_t y, int32_t h, theme_colour_t colour)
+{
+    static const font_t *const fonts[] = {&font_roboto17, &font_roboto14};
+
+    layout_text(string, fonts, 2, 24, y, 202, h, colour);
+}
+
 static void draw(void)
 {
     bars_status_t bar = {0};
@@ -586,49 +611,69 @@ static void draw(void)
     char line1[48];
     char line2[48];
     const view_t *v = &shown;
-    bool problem;
+    bool problem = false;
     fix_t fix = FIX_NONE;
     int rows;
-    int32_t sep_y, msg_y;
+    int32_t y, h;
+    theme_colour_t edge;
 
     bar.state = (v->call_active || v->dmr_call_now || (codeplug_mode_is_analog(v->mode) && v->audio_seen))
                     ? BARS_RECEIVING
                     : BARS_IDLE;
     bars_draw_status(&bar);
-    header_line_draw(HEADER_LINE_Y, text(TEXT_DIAG), have_channel ? codeplug_mode_name(v->mode) : NULL);
+    header_line_draw(HEADER_LINE_Y, text(TEXT_DIAG), NULL);
+    if (have_channel) {
+        const char *mode = codeplug_mode_name(v->mode);
+
+        draw_chip(FB_WIDTH - WIDGET_SAFE - 12 - font_text_width(&font_roboto14, mode), 37, 22, mode, &font_roboto14,
+                  THEME_COLOUR_ON_ACCENT, THEME_COLOUR_ACCENT);
+    }
+
+    switch (v->mode) { // known before drawing: the card goes under the rows
+    case CODEPLUG_MODE_FM: rows = 5; break;
+    case CODEPLUG_MODE_P25: rows = 8; break;
+    case CODEPLUG_MODE_NXDN:
+    case CODEPLUG_MODE_DMR: rows = 4; break;
+    default: rows = 1; break;
+    }
+    row_h = (rows > 5) ? 18 : 22;
+    y = ROW_Y + (rows * row_h);
+    card_draw(62, y + 1, CARD_RADIUS, false, 0);
 
     snprintf(value, sizeof(value), "%d dBm", v->dbm);
     row(0, text(TEXT_DIAG_SIGNAL), value, THEME_COLOUR_TEXT);
-
     switch (v->mode) {
-    case CODEPLUG_MODE_FM: rows = rows_fm(v); break;
-    case CODEPLUG_MODE_P25: rows = rows_p25(v); break;
-    case CODEPLUG_MODE_NXDN: rows = rows_nxdn(v); break;
-    case CODEPLUG_MODE_DMR: rows = rows_dmr(v); break;
-    default: rows = 1; break;
+    case CODEPLUG_MODE_FM: (void)rows_fm(v); break;
+    case CODEPLUG_MODE_P25: (void)rows_p25(v); break;
+    case CODEPLUG_MODE_NXDN: (void)rows_nxdn(v); break;
+    case CODEPLUG_MODE_DMR: (void)rows_dmr(v); break;
+    default: break;
     }
 
-    sep_y = ROW_Y + (rows * ROW_H) + 4;
-    msg_y = sep_y + 12;
-    separator_draw(WIDGET_SAFE, sep_y, FB_WIDTH - (2 * WIDGET_SAFE));
-    if (applied_shown > 0) {
-        // A fix was just applied (fix_screen()): say so for a few redraws instead of the usual verdict, which may
-        // still show the old problem until a new data unit confirms the change
-        applied_shown--;
-        draw_text(WIDGET_SAFE, msg_y, applied_text, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_RX);
+    // the verdict (or what a fix just did) in a card of its own, down to the soft keys
+    y += 4;
+    h = 280 - y;
+    if (h > 90) {
+        h = 90;
+    }
+    if (applied_shown) {
+        line2[0] = '\0';
+        snprintf(line1, sizeof(line1), "%s", applied_text);
     } else {
         problem = verdict(v, line1, line2, sizeof(line1), &fix);
-        draw_text(WIDGET_SAFE, msg_y, line1, &font_roboto17, FONT_ALIGN_LEFT,
-                  problem ? THEME_COLOUR_WARNING : THEME_COLOUR_RX);
-        if (line2[0] != '\0') {
-            draw_text(WIDGET_SAFE, msg_y + ROW_H, line2, &font_roboto17, FONT_ALIGN_LEFT,
-                      (fix != FIX_NONE) ? THEME_COLOUR_ACCENT : THEME_COLOUR_TEXT_SECOND);
-        }
+    }
+    edge = problem ? THEME_COLOUR_WARNING : THEME_COLOUR_RX;
+    card_draw(y, y + h, CARD_RADIUS, true, theme_colour(edge));
+    if (line2[0] == '\0') {
+        sentence(line1, y + 2, h - 4, edge);
+    } else {
+        sentence(line1, y + 1, (h - 2) / 2, edge);
+        sentence(line2, y + 1 + ((h - 2) / 2), (h - 2) / 2,
+                 (fix != FIX_NONE) ? THEME_COLOUR_ACCENT : THEME_COLOUR_TEXT_LABEL);
     }
 
     bars_draw_keys((fix != FIX_NONE) ? text(TEXT_DIAG_KEY_FIX) : text(TEXT_DIAG_KEY_ZERO), text(TEXT_UI_BACK));
 }
-
 const ui_screen_t diag_screen = {
     .enter = enter,
     .leave = leave,

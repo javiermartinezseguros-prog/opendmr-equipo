@@ -21,8 +21,8 @@
 #include "compass_screen.h"
 
 #define CX          120
-#define CY          126
-#define R           70
+#define CY          131
+#define R           68
 #define REFRESH_MS  1000
 #define MOVING_CKN  150 // 1.5 knots (2.8 km/h): below it the GPS course is noise
 #define RAD         0.017453292519943295
@@ -70,23 +70,46 @@ static void at(int degrees, int radius, int32_t *x, int32_t *y)
     *y = CY - (int32_t)lround(cos(a) * radius);
 }
 
-// the arrow, drawn as lines from its tip to its base: no triangle fill in draw.h
-static void arrow(int degrees, theme_colour_t colour)
+// a filled triangle, row by row (draw.h has none)
+static void triangle(const int32_t *x, const int32_t *y, theme_colour_t colour)
 {
-    int32_t tx, ty, lx, ly, rx, ry;
+    int32_t top = MIN(y[0], MIN(y[1], y[2]));
+    int32_t bottom = MAX(y[0], MAX(y[1], y[2]));
 
-    at(degrees, R - 24, &tx, &ty);
-    at(degrees + 148, R - 36, &lx, &ly);
-    at(degrees - 148, R - 36, &rx, &ry);
-    for (int i = 0; i <= 24; i++) {
-        int32_t bx = lx + (((rx - lx) * i) / 24);
-        int32_t by = ly + (((ry - ly) * i) / 24);
-        int steps = 1 + MAX(abs((int)(bx - tx)), abs((int)(by - ty)));
+    for (int32_t row = top; row <= bottom; row++) {
+        int32_t from = FB_WIDTH, to = -1;
 
-        for (int s = 0; s <= steps; s++) {
-            draw_fill_rect(tx + (((bx - tx) * s) / steps), ty + (((by - ty) * s) / steps), 2, 2, colour);
+        for (int i = 0; i < 3; i++) {
+            int j = (i + 1) % 3;
+
+            if ((row < MIN(y[i], y[j])) || (row > MAX(y[i], y[j]))) {
+                continue;
+            }
+            if (y[i] == y[j]) {
+                from = MIN(from, MIN(x[i], x[j]));
+                to = MAX(to, MAX(x[i], x[j]));
+            } else {
+                int32_t at_row = x[i] + (((x[j] - x[i]) * (row - y[i])) / (y[j] - y[i]));
+
+                from = MIN(from, at_row);
+                to = MAX(to, at_row);
+            }
+        }
+        if (to >= from) {
+            draw_fill_rect(from, row, to - from + 1, 1, colour);
         }
     }
+}
+
+// half of the needle: its tip toward degrees, its base across the centre
+static void needle(int degrees, theme_colour_t colour)
+{
+    int32_t x[3], y[3];
+
+    at(degrees, R - 20, &x[0], &y[0]);
+    at(degrees + 90, 14, &x[1], &y[1]);
+    at(degrees - 90, 14, &x[2], &y[2]);
+    triangle(x, y, colour);
 }
 
 static void enter(void *arg)
@@ -143,7 +166,7 @@ static void draw(void)
     char distance[16];
     uint32_t metres = 0;
     uint16_t bearing = 0;
-    int32_t x, y;
+    int32_t x, y, x2, y2;
 
     bar.state = (gps.fix ? BARS_RECEIVING : BARS_IDLE);
     bar.item1 = "GPS";
@@ -153,53 +176,70 @@ static void draw(void)
     header_line_draw(HEADER_LINE_Y, text(TEXT_COMPASS),
                      text(north_up ? TEXT_COMPASS_NORTH_UP : TEXT_COMPASS_HEADING_UP));
 
-    draw_ring(CX, CY, 4 * R, 4 * 2, THEME_COLOUR_TEXT_DIM);
-    for (int a = 30; a < 360; a += 30) {
+    // the rose: a ring, a mark every 15 degrees, the four letters
+    draw_ring(CX, CY, 4 * R, 4 * 2, THEME_COLOUR_OFF);
+    for (int a = 0; a < 360; a += 15) {
         if (a % 90) {
-            at(a - turn, R - 7, &x, &y);
-            draw_fill_circle(x, y, 4 * 2, THEME_COLOUR_TEXT_DIM);
+            at(a - turn, R - 2, &x, &y);
+            at(a - turn, R - ((a % 45) ? 6 : 10), &x2, &y2);
+            draw_line(x, y, x2, y2, THEME_COLOUR_TEXT_DIM, (a % 45) == 0);
         }
     }
     for (int i = 0; i < 4; i++) {
         char letter[2] = {symbols[i], 0};
 
-        at(angles[i] - turn, R - 13, &x, &y);
-        draw_text(x, y - 9, letter, &font_roboto17, FONT_ALIGN_CENTER,
-                  (i == 0) ? THEME_COLOUR_ACCENT : THEME_COLOUR_TEXT);
+        at(angles[i] - turn, R - 12, &x, &y);
+        draw_text(x, y - 9, letter, &font_roboto17_bold, FONT_ALIGN_CENTER,
+                  (i == 0) ? THEME_COLOUR_ACCENT : THEME_COLOUR_TEXT_LABEL);
     }
     if (heading >= 0) {
-        arrow(heading - turn, THEME_COLOUR_RX);
+        needle(heading - turn, THEME_COLOUR_RX);
+        needle(heading - turn + 180, THEME_COLOUR_OFF);
+        draw_fill_circle(CX, CY, 4 * 5, THEME_COLOUR_TEXT);
     }
     if (marked && position) {
         position_range(gps.latitude * 10, gps.longitude * 10, mark_lat, mark_lon, &metres, &bearing);
         at((int)bearing - turn, R, &x, &y);
-        draw_fill_circle(x, y, 4 * 6, THEME_COLOUR_WARNING);
+        draw_fill_circle(x, y, 4 * 7, THEME_COLOUR_WARNING);
     }
 
-    // the heading, big
+    // the heading, speed and height
     if (heading >= 0) {
+        card_box_draw(WIDGET_SAFE, 205, 106, 40, CARD_RADIUS, false, 0);
         snprintf(buffer, sizeof(buffer), "%d\xC2\xB0 %s", heading, compass_direction(heading));
-        draw_text(CX, 202, buffer, &font_roboto20, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT);
+        draw_text(63, 212, buffer, &font_roboto24_bold, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT);
+        card_box_draw(122, 205, 108, 40, CARD_RADIUS, false, 0);
+        draw_text(130, 209, "km/h", &font_roboto12, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_DIM);
+        draw_text(222, 209, text(TEXT_COMPASS_HEIGHT), &font_roboto12, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
+        if (gps.fix && gps.has_speed) {
+            snprintf(buffer, sizeof(buffer), "%u", (unsigned)((gps.speed_ckn * 1852u + 50000u) / 100000u));
+        } else {
+            snprintf(buffer, sizeof(buffer), "--");
+        }
+        draw_text(130, 223, buffer, &font_roboto17_bold, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+        if (gps.fix && gps.has_height) {
+            snprintf(buffer, sizeof(buffer), "%d m", gps.height_m);
+        } else {
+            snprintf(buffer, sizeof(buffer), "--");
+        }
+        draw_text(222, 223, buffer, &font_roboto17_bold, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT);
     } else {
-        draw_text(CX, 204, text(TEXT_COMPASS_WALK), &font_roboto17, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_SECOND);
-    }
-    // speed and height
-    if (gps.fix && gps.has_speed) {
-        snprintf(buffer, sizeof(buffer), "%u km/h", (unsigned)((gps.speed_ckn * 1852u + 50000u) / 100000u));
-        draw_text(WIDGET_SAFE, 230, buffer, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
-    }
-    if (gps.fix && gps.has_height) {
-        snprintf(buffer, sizeof(buffer), "%s %d m", text(TEXT_ALTITUDE), gps.height_m);
-        draw_text(FB_WIDTH - WIDGET_SAFE, 230, buffer, &font_roboto17, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_SECOND);
+        card_draw(205, 245, CARD_RADIUS, false, 0);
+        draw_text(CX, 215, text(TEXT_COMPASS_WALK), &font_roboto17, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_SECOND);
     }
     // the marked point
-    separator_draw(WIDGET_SAFE, 252, FB_WIDTH - (2 * WIDGET_SAFE));
-    if (marked && position) {
-        position_format_metres(distance, sizeof(distance), metres, false);
-        snprintf(buffer, sizeof(buffer), text(TEXT_COMPASS_POINT_FMT), distance, compass_direction(bearing));
-        draw_text(CX, 260, buffer, &font_roboto17, FONT_ALIGN_CENTER, THEME_COLOUR_WARNING);
-    } else if (!marked) {
-        draw_text(CX, 260, text(TEXT_COMPASS_NO_POINT), &font_roboto14, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_DIM);
+    card_draw(249, 277, CARD_RADIUS, marked, theme_colour(THEME_COLOUR_WARNING));
+    if (marked) {
+        draw_text(26, 255, text(TEXT_COMPASS_POINT), &font_roboto14, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_DIM);
+        if (position) {
+            position_format_metres(distance, sizeof(distance), metres, false);
+            snprintf(buffer, sizeof(buffer), "%s  %s", distance, compass_direction(bearing));
+        } else {
+            snprintf(buffer, sizeof(buffer), "--");
+        }
+        draw_text(222, 254, buffer, &font_roboto17_bold, FONT_ALIGN_RIGHT, THEME_COLOUR_WARNING);
+    } else {
+        draw_text(CX, 255, text(TEXT_COMPASS_NO_POINT), &font_roboto14, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_DIM);
     }
 
     if (gps_is_on()) {

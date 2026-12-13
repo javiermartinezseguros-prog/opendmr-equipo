@@ -454,13 +454,13 @@ static const ui_item_t main_menu_items[] = {
     {TEXT_SCAN_LOCKOUTS, ICONS_SCAN, UI_ITEM_SCREEN, &pick_list_screen, (void *)&lockouts_list},
     // OWN, at the END on purpose: the quick keys below point into this table by index (main_menu_items[n]).
     // Own texts (also in Spanish): tools/text/languages/en.json and es.json, regenerated with tools/text/gen_text.py
-    {TEXT_DIAG, ICONS_SIGNAL, UI_ITEM_SCREEN, &diag_screen, NULL},
-    {TEXT_SPECTRUM, ICONS_SCAN, UI_ITEM_SCREEN, &spectrum_screen, NULL},
-    {TEXT_FREQ_SCAN, ICONS_TONE, UI_ITEM_SCREEN, &freq_scan_screen, NULL},
-    {TEXT_COMPASS, ICONS_LOCATION, UI_ITEM_SCREEN, &compass_screen, NULL},
-    {TEXT_TEAM, ICONS_APRS, UI_ITEM_SCREEN, &team_screen, NULL},
-    {TEXT_SEEK, ICONS_SIGNAL, UI_ITEM_SCREEN, &seek_screen, NULL},
-    {TEXT_TRACK, ICONS_LOCATION, UI_ITEM_SCREEN, &track_screen, NULL},
+    {TEXT_DIAG, ICONS_DIAG, UI_ITEM_SCREEN, &diag_screen, NULL},
+    {TEXT_SPECTRUM, ICONS_SPECTRUM, UI_ITEM_SCREEN, &spectrum_screen, NULL},
+    {TEXT_FREQ_SCAN, ICONS_COPY, UI_ITEM_SCREEN, &freq_scan_screen, NULL},
+    {TEXT_COMPASS, ICONS_COMPASS, UI_ITEM_SCREEN, &compass_screen, NULL},
+    {TEXT_TEAM, ICONS_TEAM, UI_ITEM_SCREEN, &team_screen, NULL},
+    {TEXT_SEEK, ICONS_SEEK, UI_ITEM_SCREEN, &seek_screen, NULL},
+    {TEXT_TRACK, ICONS_ROUTE, UI_ITEM_SCREEN, &track_screen, NULL},
 };
 
 const ui_list_t main_menu = {

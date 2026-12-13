@@ -62,6 +62,13 @@ typedef enum {
     ICONS_MAIL,          // envelope
     ICONS_SQUELCH,       // signal bars under a threshold line (14 wide)
     ICONS_APRS,          // map pin, filled: an APRS station (ICONS_LOCATION: an outline, our position / the GPS)
+    ICONS_DIAG,          // OWN: a measured line
+    ICONS_SPECTRUM,      // OWN: bars
+    ICONS_COPY,          // OWN: two sheets
+    ICONS_COMPASS,       // OWN: a needle in a ring
+    ICONS_TEAM,          // OWN: three people
+    ICONS_SEEK,          // OWN: a magnifying glass
+    ICONS_ROUTE,         // OWN: a path
     ICONS_COUNT
 } icons_id_t;
 

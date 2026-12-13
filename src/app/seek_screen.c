@@ -27,9 +27,8 @@
 #define PER_SAMPLE  3   // ticks: 0.3 s a sample, 33 s across
 #define DBM_LOW     (-130)
 #define DBM_HIGH    (-50)
-#define GRAPH_Y     146
+#define GRAPH_Y     148
 #define GRAPH_H     56
-#define BAR_Y       126
 
 static int16_t history[SAMPLES];
 static int filled;
@@ -146,10 +145,16 @@ static void draw(void)
     const int full = FB_WIDTH - (2 * WIDGET_SAFE);
     text_id_t trend = TEXT_SEEK_SAME;
     theme_colour_t colour = THEME_COLOUR_TEXT;
+    theme_colour_t lit_colour;
+    bool spot;
+    int lit, peak;
 
     bar.state = (radio_has_carrier() ? BARS_RECEIVING : BARS_IDLE);
     bars_draw_status(&bar);
     header_line_draw(HEADER_LINE_Y, text(TEXT_SEEK), NULL);
+    draw_chip(FB_WIDTH - WIDGET_SAFE - 12 - font_text_width(&font_roboto14, text(TEXT_SEEK_SOUND)), 37, 22,
+              text(TEXT_SEEK_SOUND), &font_roboto14, muted ? THEME_COLOUR_TEXT : THEME_COLOUR_BACKGROUND,
+              muted ? THEME_COLOUR_OFF : THEME_COLOUR_RX);
 
     // the last second against the three before it
     if (filled >= 12) {
@@ -164,38 +169,50 @@ static void draw(void)
             colour = THEME_COLOUR_WARNING;
         }
     }
+    lit_colour = (colour == THEME_COLOUR_TEXT) ? THEME_COLOUR_ACCENT : colour;
+
+    // the reading: trend, level, the bar in segments with the peak marked
+    card_draw(64, 138, CARD_RADIUS, true, theme_colour(lit_colour));
+    draw_text(222, 68, text((now_dbm > -60) ? TEXT_SEEK_CLOSE : trend), &font_roboto14, FONT_ALIGN_RIGHT, colour);
     snprintf(buffer, sizeof(buffer), "%d dBm", now_dbm);
-    draw_text(FB_WIDTH / 2, 50, buffer, &font_roboto32_bold, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT);
-    draw_text(FB_WIDTH / 2, 96, text((now_dbm > -60) ? TEXT_SEEK_CLOSE : trend), &font_roboto20, FONT_ALIGN_CENTER,
-              colour);
+    draw_text(FB_WIDTH / 2, 84, buffer, &font_roboto32_bold, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT);
+    lit = width_of(now_dbm, 22);
+    for (int i = 0; i < 22; i++) {
+        draw_fill_rect(22 + i * 9, 123, 7, 9, (i < lit) ? lit_colour : THEME_COLOUR_OFF);
+    }
+    peak = MIN(width_of(peak_dbm, 22 * 9), (22 * 9) - 2);
+    draw_fill_rect(22 + peak, 120, 2, 15, THEME_COLOUR_TEXT);
 
-    // the level, the peak marked
-    draw_fill_rect(WIDGET_SAFE, BAR_Y, full, 10, THEME_COLOUR_OFF);
-    draw_fill_rect(WIDGET_SAFE, BAR_Y, width_of(now_dbm, full), 10, colour == THEME_COLOUR_TEXT ? THEME_COLOUR_ACCENT : colour);
-    draw_fill_rect(WIDGET_SAFE + MIN(width_of(peak_dbm, full), full - 2), BAR_Y - 3, 2, 16, THEME_COLOUR_TEXT);
-
+    // the last 33 s
+    card_draw(142, 208, CARD_RADIUS, false, 0);
     for (int i = SAMPLES - filled; i < SAMPLES; i++) {
         int h = MAX(width_of(history[i], GRAPH_H), 1);
 
         draw_fill_rect(WIDGET_SAFE + i * 2, GRAPH_Y + GRAPH_H - h, 2, h, THEME_COLOUR_RX);
     }
-    draw_hline(WIDGET_SAFE, GRAPH_Y + GRAPH_H, full, THEME_COLOUR_LINE);
 
-    snprintf(buffer, sizeof(buffer), text(TEXT_SEEK_PEAK_FMT), peak_dbm,
-             (unsigned)((systime_get_ms() - peak_ms) / 1000u));
-    draw_text(FB_WIDTH / 2, 210, buffer, &font_roboto17, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_SECOND);
-
-    if (spot_known && gps.fix && gps.has_position) {
+    // the peak and the way back to where it was heard
+    card_box_draw(WIDGET_SAFE, 212, 106, 46, CARD_RADIUS, false, 0);
+    draw_text(20, 216, text(TEXT_SEEK_PEAK), &font_roboto12, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_DIM);
+    snprintf(buffer, sizeof(buffer), "%d dBm", peak_dbm);
+    draw_text(20, 233, buffer, &font_roboto17_bold, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT);
+    spot = spot_known && gps.fix && gps.has_position;
+    card_box_draw(122, 212, full - 112, 46, CARD_RADIUS, spot, theme_colour(THEME_COLOUR_WARNING));
+    draw_text(136, 216, text(TEXT_SEEK_SPOT), &font_roboto12, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_DIM);
+    if (spot) {
         uint32_t metres = 0;
         uint16_t bearing = 0;
 
         position_range(gps.latitude * 10, gps.longitude * 10, spot_lat, spot_lon, &metres, &bearing);
         position_format_metres(distance, sizeof(distance), metres, false);
-        snprintf(buffer, sizeof(buffer), text(TEXT_SEEK_SPOT_FMT), distance, compass_direction(bearing));
-        draw_text(FB_WIDTH / 2, 234, buffer, &font_roboto17, FONT_ALIGN_CENTER, THEME_COLOUR_WARNING);
+        snprintf(buffer, sizeof(buffer), "%s %s", distance, compass_direction(bearing));
+    } else {
+        snprintf(buffer, sizeof(buffer), "--");
     }
-    snprintf(buffer, sizeof(buffer), text(TEXT_SEEK_SOUND_FMT), text(muted ? TEXT_OFF : TEXT_ON));
-    draw_text(FB_WIDTH / 2, 264, buffer, &font_roboto14, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_DIM);
+    draw_text(136, 233, buffer, &font_roboto17_bold, FONT_ALIGN_LEFT,
+              spot ? THEME_COLOUR_WARNING : THEME_COLOUR_TEXT_DIM);
+    snprintf(buffer, sizeof(buffer), text(TEXT_SEEK_WHEN_FMT), (unsigned)((systime_get_ms() - peak_ms) / 1000u));
+    draw_text(FB_WIDTH / 2, 262, buffer, &font_roboto14, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT_DIM);
 
     bars_draw_keys(text(TEXT_SEEK_RESET), text(TEXT_UI_BACK));
 }

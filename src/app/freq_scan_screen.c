@@ -54,6 +54,7 @@
 #include "settings.h"
 #include "p25_radio.h"
 #include "freq_scan_screen.h"
+#include "paint.h"
 
 // The hardware's own VHF / UHF ranges (codeplug.c "bands", RADIO_HARDWARE_FREQUENCY_BANDS), 10 Hz units
 #define VHF_LOW  13700000
@@ -64,6 +65,7 @@
 #define STEP_10HZ     2500 // 25 kHz a step
 #define SETTLE_MS     60   // spectrum_screen.c SETTLE_MS
 #define TONE_SCAN_MS  200  // vfo_screen.c TONE_SCAN_MS
+#define SAVED_MS      3000 // how long "saved as channel N" stays
 
 // OWN (10/12/2026): SK2 at ST_PICK_BAND, a second kind of sweep that looks for a P25 control channel instead of
 // an FM carrier, so finding one doesn't need internet searches or hand-tuning every candidate frequency and
@@ -94,7 +96,7 @@ static codeplug_channel_t channel; // what channel() hands the UI task; not on t
 static int band;                   // 0 VHF, 1 UHF
 static int tone_first, tone_last;  // positions of tones.c covered by the sweep (all of them)
 static char saved_text[48];
-static int saved_shown;   // redraws left showing saved_text instead of the usual status line
+static bool saved_shown;  // saved_text instead of the usual status line, until its timer (OWN: not counted in draw())
 static bool p25_found;    // OWN: ST_CAPTURED came from the P25 sweep, not the FM one (draw(), the save keys)
 static uint16_t p25_found_nac;
 
@@ -292,7 +294,8 @@ static void save_new_channel(void)
     } else {
         snprintf(saved_text, sizeof(saved_text), "%s", text(TEXT_FREQ_SCAN_SAVE_FAILED));
     }
-    saved_shown = 8; // ~2 s at the usual 250 ms-ish redraw pace
+    saved_shown = true;
+    ui_timer_start(SAVED_MS);
 }
 
 // Mirrors quick_menu.c vfo_to_channel() / channel_to_vfo(): everything but the name (the first 16 bytes)
@@ -312,7 +315,7 @@ static void enter(void *arg)
     (void)arg;
     band = 0;
     state = ST_PICK_BAND;
-    saved_shown = 0;
+    saved_shown = false;
     p25_found = false;
     narrowed = false;
     span_index = SPAN_DEFAULT;
@@ -336,7 +339,12 @@ static bool handle(const ui_event_t *ev)
         case ST_BAND_SCAN: return band_scan_step();
         case ST_TONE_SCAN: return tone_scan_step();
         case ST_P25_SCAN: return p25_scan_step();
-        default: return false;
+        default:
+            if (!saved_shown) {
+                return false;
+            }
+            saved_shown = false;
+            return true;
         }
     }
     // OWN: a frequency typed here (press + release, like vfo_screen.c's own entry) narrows the sweep; only offered
@@ -440,40 +448,96 @@ static bool handle(const ui_event_t *ev)
     return false;
 }
 
-static void row(int index, const char *label, const char *value, theme_colour_t colour)
+// a side key and what it does here
+static void side_button(int32_t x, const char *key, text_id_t action, bool main_one)
 {
-    int32_t y = 66 + (index * 23);
-
-    draw_text(WIDGET_SAFE, y, label, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
-    draw_text(FB_WIDTH - WIDGET_SAFE, y, value, &font_roboto17, FONT_ALIGN_RIGHT, colour);
+    if (main_one) {
+        paint_round_rect(x, 236, 108, 42, CARD_RADIUS, theme_colour(THEME_COLOUR_ACCENT), FB_ALPHA_OPAQUE);
+    } else {
+        card_box_draw(x, 236, 108, 42, CARD_RADIUS, false, 0);
+    }
+    draw_text(x + 54, 239, key, &font_roboto12_bold, FONT_ALIGN_CENTER,
+              main_one ? THEME_COLOUR_ON_ACCENT : THEME_COLOUR_TEXT_DIM);
+    draw_text(x + 54, 254, text(action), &font_roboto17_bold, FONT_ALIGN_CENTER,
+              main_one ? THEME_COLOUR_ON_ACCENT : THEME_COLOUR_TEXT);
 }
 
-static void draw(void)
+// up to two lines in rows y .. y + h - 1, so a long message is not cut at the screen's edge
+static void message(const char *string, int32_t y, int32_t h, theme_colour_t colour)
 {
-    bars_status_t bar = {0};
+    static const font_t *const fonts[] = {&font_roboto17, &font_roboto14};
+
+    layout_text(string, fonts, 2, WIDGET_SAFE, y, FB_WIDTH - (2 * WIDGET_SAFE), h, colour);
+}
+
+static void label_value_card(int32_t y, int32_t h, const char *label, const char *value)
+{
+    card_draw(y, y + h, CARD_RADIUS, false, 0);
+    draw_text(20, y + ((h - font_roboto14.line_height) / 2), label, &font_roboto14, FONT_ALIGN_LEFT,
+              THEME_COLOUR_TEXT_DIM);
+    draw_text(222, y + ((h - font_roboto20.line_height) / 2), value, &font_roboto20, FONT_ALIGN_RIGHT,
+              THEME_COLOUR_TEXT);
+}
+
+// VHF / UHF, the frequency the sweep starts from, how much of the band
+static void draw_pick_band(void)
+{
+    static const text_id_t span_label[SPAN_COUNT] = {TEXT_FREQ_SCAN_SPAN_05, TEXT_FREQ_SCAN_SPAN_2,
+                                                     TEXT_FREQ_SCAN_SPAN_5};
     char freq_text[32];
-    char tone_text[40];
-    const char *left_key;
-    const char *right_key;
 
-    bar.state = radio_audio_heard() ? BARS_RECEIVING : BARS_IDLE;
-    bars_draw_status(&bar);
-    header_line_draw(HEADER_LINE_Y, text(TEXT_FREQ_SCAN), (band == 0) ? "VHF" : "UHF");
+    for (int i = 0; i < 2; i++) {
+        int32_t x = (i == 0) ? WIDGET_SAFE : 122;
 
-    // OWN: typing a center frequency (ST_PICK_BAND only) shows the live cursor in row 0's usual spot, right-aligned
-    // to match row()'s own value column (the "888.88888" measured is the fixed width digit_entry's zero_fill draws,
-    // whatever is typed so far)
-    if ((state == ST_PICK_BAND) && digit_entry_active(&center_entry)) {
-        int32_t width = font_text_width(&font_roboto17, "888.88888");
+        if (band == i) {
+            paint_round_rect(x, 62, 108, 32, CARD_RADIUS, theme_colour(THEME_COLOUR_ACCENT), FB_ALPHA_OPAQUE);
+        } else {
+            card_box_draw(x, 62, 108, 32, CARD_RADIUS, false, 0);
+        }
+        draw_text(x + 54, 68, (i == 0) ? "VHF" : "UHF", &font_roboto17_bold, FONT_ALIGN_CENTER,
+                  (band == i) ? THEME_COLOUR_ON_ACCENT : THEME_COLOUR_TEXT_DIM);
+    }
+    card_draw(98, 152, CARD_RADIUS, false, 0);
+    draw_text(20, 101, text((narrowed || digit_entry_active(&center_entry)) ? TEXT_FREQ_SCAN_CENTER
+                                                                            : TEXT_FREQ_SCAN_FREQ),
+              &font_roboto12, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_DIM);
+    draw_text(222, 101, "MHz", &font_roboto12, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_DIM);
+    if (digit_entry_active(&center_entry)) {
+        int32_t width = font_text_width(&font_roboto32_bold, "888.88888");
 
-        draw_text(WIDGET_SAFE, 66, text(TEXT_FREQ_SCAN_CENTER), &font_roboto17, FONT_ALIGN_LEFT,
-                  THEME_COLOUR_TEXT_LABEL);
-        digit_entry_draw_font(&center_entry, FB_WIDTH - WIDGET_SAFE - width, 66, &font_roboto17);
+        digit_entry_draw_font(&center_entry, (FB_WIDTH - width) / 2, 114, &font_roboto32_bold);
     } else {
         digit_entry_format_frequency(channel.rx_freq, freq_text, sizeof(freq_text));
-        row(0, text((state == ST_PICK_BAND) && narrowed ? TEXT_FREQ_SCAN_CENTER : TEXT_FREQ_SCAN_FREQ), freq_text,
-            THEME_COLOUR_TEXT);
+        draw_text(FB_WIDTH / 2, 114, freq_text, &font_roboto32_bold, FONT_ALIGN_CENTER, THEME_COLOUR_TEXT);
     }
+    label_value_card(156, 30, text(TEXT_FREQ_SCAN_RANGE),
+                     text(narrowed ? span_label[span_index] : TEXT_FREQ_SCAN_FULL_BAND));
+    if (saved_shown) {
+        message(saved_text, 190, 42, THEME_COLOUR_RX);
+    } else {
+        message(text(TEXT_FREQ_SCAN_HINT), 190, 42, THEME_COLOUR_TEXT_LABEL);
+    }
+    side_button(WIDGET_SAFE, "SK1", TEXT_FREQ_SCAN_SK1_SCAN, true);
+    side_button(122, "SK2", TEXT_FREQ_SCAN_SK2_P25, false);
+}
+
+// sweeping, found or captured: the frequency large, its tone or NAC, what to do
+static void draw_result(bool sweeping)
+{
+    char freq_text[32];
+    char tone_text[40];
+    theme_colour_t edge = sweeping ? THEME_COLOUR_WARNING : THEME_COLOUR_RX;
+    text_id_t status;
+    int32_t width;
+
+    card_draw(62, 148, CARD_RADIUS, true, theme_colour(edge));
+    draw_text(26, 68, text(TEXT_FREQ_SCAN_FREQ), &font_roboto12, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_DIM);
+    draw_text(222, 68, (channel.rx_freq < UHF_LOW) ? "VHF  MHz" : "UHF  MHz", &font_roboto12, FONT_ALIGN_RIGHT,
+              THEME_COLOUR_TEXT_DIM);
+    digit_entry_format_frequency(channel.rx_freq, freq_text, sizeof(freq_text));
+    width = freq_text_width(&FREQ_STYLE_VFO, freq_text, strlen(freq_text));
+    freq_text_draw((FB_WIDTH - width) / 2 + 4, 92, freq_text, &FREQ_STYLE_VFO, THEME_COLOUR_TEXT);
+
     if (channel.mode == CODEPLUG_MODE_P25) {
         char nac_text[16];
         uint16_t nac = codeplug_p25_nac(&channel);
@@ -483,46 +547,57 @@ static void draw(void)
         } else {
             snprintf(nac_text, sizeof(nac_text), "%03X", nac);
         }
-        row(1, text(TEXT_FREQ_SCAN_NAC), nac_text, THEME_COLOUR_TEXT);
-    } else if (state == ST_PICK_BAND) {
-        // OWN: what SK1/SK2 are about to sweep (UP/DOWN here cycle it), instead of a tone that means nothing yet
-        static const text_id_t span_label[SPAN_COUNT] = {TEXT_FREQ_SCAN_SPAN_05, TEXT_FREQ_SCAN_SPAN_2,
-                                                           TEXT_FREQ_SCAN_SPAN_5};
-
-        row(1, text(TEXT_FREQ_SCAN_RANGE), text(narrowed ? span_label[span_index] : TEXT_FREQ_SCAN_FULL_BAND),
-            THEME_COLOUR_TEXT);
+        label_value_card(152, 40, text(TEXT_FREQ_SCAN_NAC), nac_text);
     } else {
         tones_format(channel.rx_tone, tone_text, sizeof(tone_text));
-        row(1, text(TEXT_FREQ_SCAN_TONE), (tone_text[0] != '\0') ? tone_text : text(TEXT_FREQ_SCAN_NO_TONE),
-            THEME_COLOUR_TEXT);
-    }
-
-    if (saved_shown > 0) {
-        saved_shown--;
-        draw_text(WIDGET_SAFE, 66 + (2 * 23) + 12, saved_text, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_RX);
-    } else {
-        text_id_t status;
-
-        switch (state) {
-        case ST_PICK_BAND: status = TEXT_FREQ_SCAN_PICK_BAND; break;
-        case ST_BAND_SCAN: status = TEXT_FREQ_SCAN_SCANNING; break;
-        case ST_FOUND: status = TEXT_FREQ_SCAN_FOUND; break;
-        case ST_TONE_SCAN: status = TEXT_FREQ_SCAN_TONE_SCANNING; break;
-        case ST_P25_SCAN: status = TEXT_FREQ_SCAN_P25_SCANNING; break;
-        case ST_CAPTURED: status = p25_found ? TEXT_FREQ_SCAN_P25_FOUND : TEXT_FREQ_SCAN_CAPTURED; break;
-        default: status = TEXT_FREQ_SCAN_CAPTURED; break;
-        }
-        draw_text(WIDGET_SAFE, 66 + (2 * 23) + 12, text(status), &font_roboto17, FONT_ALIGN_LEFT,
-                  THEME_COLOUR_TEXT_SECOND);
+        label_value_card(152, 40, text(TEXT_FREQ_SCAN_TONE),
+                         (tone_text[0] != '\0') ? tone_text : text(TEXT_FREQ_SCAN_NO_TONE));
     }
 
     switch (state) {
-    case ST_PICK_BAND: left_key = text(TEXT_FREQ_SCAN_SK1_SCAN); right_key = text(TEXT_FREQ_SCAN_SK2_P25); break;
-    case ST_FOUND: left_key = text(TEXT_FREQ_SCAN_SK1_TONE); right_key = text(TEXT_FREQ_SCAN_SK2_NO_TONE); break;
-    case ST_CAPTURED: left_key = text(TEXT_FREQ_SCAN_SK1_CHANNEL); right_key = text(TEXT_FREQ_SCAN_SK2_VFO); break;
-    default: left_key = NULL; right_key = text(TEXT_UI_BACK); break;
+    case ST_BAND_SCAN: status = TEXT_FREQ_SCAN_SCANNING; break;
+    case ST_FOUND: status = TEXT_FREQ_SCAN_FOUND; break;
+    case ST_TONE_SCAN: status = TEXT_FREQ_SCAN_TONE_SCANNING; break;
+    case ST_P25_SCAN: status = TEXT_FREQ_SCAN_P25_SCANNING; break;
+    default: status = p25_found ? TEXT_FREQ_SCAN_P25_FOUND : TEXT_FREQ_SCAN_CAPTURED; break;
     }
-    bars_draw_keys(left_key, right_key);
+    if (saved_shown) {
+        message(saved_text, 195, 40, THEME_COLOUR_RX);
+    } else {
+        message(text(status), 195, 40, THEME_COLOUR_TEXT_LABEL);
+    }
+
+    if (state == ST_FOUND) {
+        side_button(WIDGET_SAFE, "SK1", TEXT_FREQ_SCAN_SK1_TONE, true);
+        side_button(122, "SK2", TEXT_FREQ_SCAN_SK2_NO_TONE, false);
+    } else if (state == ST_CAPTURED) {
+        side_button(WIDGET_SAFE, "SK1", TEXT_FREQ_SCAN_SK1_CHANNEL, true);
+        side_button(122, "SK2", TEXT_FREQ_SCAN_SK2_VFO, false);
+    }
+}
+
+static void draw(void)
+{
+    bars_status_t bar = {0};
+    bool sweeping = (state == ST_BAND_SCAN) || (state == ST_TONE_SCAN) || (state == ST_P25_SCAN);
+
+    bar.state = radio_audio_heard() ? BARS_RECEIVING : BARS_IDLE;
+    bars_draw_status(&bar);
+    header_line_draw(HEADER_LINE_Y, text(TEXT_FREQ_SCAN), NULL);
+    if (state == ST_CAPTURED) {
+        const char *chip = text(TEXT_FREQ_SCAN_CHIP);
+
+        draw_chip(FB_WIDTH - WIDGET_SAFE - 12 - font_text_width(&font_roboto14, chip), 37, 22, chip, &font_roboto14,
+                  THEME_COLOUR_BACKGROUND, THEME_COLOUR_RX);
+    }
+
+    if (state == ST_PICK_BAND) {
+        draw_pick_band();
+        bars_draw_keys(NULL, text(TEXT_UI_BACK));
+    } else {
+        draw_result(sweeping);
+        bars_draw_keys(text(sweeping ? TEXT_TRACK_STOP : TEXT_FREQ_SCAN_AGAIN), text(TEXT_UI_BACK));
+    }
 }
 
 const ui_screen_t freq_scan_screen = {
