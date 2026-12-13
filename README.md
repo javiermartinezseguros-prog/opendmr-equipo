@@ -1,0 +1,50 @@
+# OpenDMR «Equipo» — Baofeng DM-32UV
+
+Firmware basado en [OpenDMR](https://github.com/va3bpf/OpenDMR) (VA3BPF / BG8AM, rama `develop`, commit 59c4b6e) con
+funciones pensadas para búsqueda y trabajo en equipo:
+
+- **Equipo**: hasta 8 compañeros con nombre, distancia y dirección (posiciones por DTMF, APRS o DMR).
+- **Mapas sin conexión** con calles, agua y curvas de nivel, elegidos desde una sección «Mapas» del CPS.
+- **Recorrido**: registro del camino, guardado en el handy.
+- **Brújula** por GPS, **Buscar señal**, **Diagnóstico de canal**, **Espectro**, **Copiar frecuencia**.
+
+> La mayoría de estas funciones compila pero **todavía no está probada en uso real**. Cargar firmware es bajo tu
+> responsabilidad: hacé antes una copia completa de tu radio.
+
+## Protección del equipo
+
+Los scripts de `vm/` leen el handy antes de grabar y **no dejan instalar** si no es un DM-32 compatible
+(`vm/verificar.py`). Está probado con copias reales y un handy simulado, no todavía con uno conectado.
+
+## Uso no comercial
+
+Se mantiene la licencia de OpenDMR (`LICENSE`): **prohibido el uso comercial**. Ver también `NOTICE`.
+
+## Qué hay
+
+| Carpeta | Contenido |
+|---|---|
+| `src/`, `tools/`, `docs/` | Firmware (lo agregado lleva el comentario `OWN`) |
+| `mapas-cps/` | La sección «Mapas» y el script que la une al CPS |
+| `vm/` | Scripts de la máquina virtual Linux (menú, respaldo, carga, recuperación) |
+| `windows/` | Ayudas para compilar en Windows sin Python ni sh |
+| `manual/` | Manual de funciones e instalación, en PDF |
+
+## Compilar
+
+Faltan los submódulos, que no se copian acá (ver `.gitmodules`):
+[dmr-vocoder](https://github.com/va3bpf/dmr-vocoder) en `vocoder/` y [p25-core](https://github.com/va3bpf/p25-core)
+en `p25/`. Con el compilador C-SKY (`csky-elfabiv2-gcc`): `make -C src`. En Windows sin `sh`: ver `windows/`
+(los scripts tienen rutas fijas: ajustalas).
+
+Esos submódulos tienen su propia licencia: por eso este repositorio publica solo código y no binarios armados.
+
+## CPS con mapas
+
+El CPS original no se incluye. Con tu copia de `opendmr-cps.html`:
+
+```
+node mapas-cps/armar.js opendmr-cps.html opendmr-cps-mapas.html
+```
+
+Mapas: © colaboradores de OpenStreetMap. Alturas: AWS Terrain Tiles (SRTM).

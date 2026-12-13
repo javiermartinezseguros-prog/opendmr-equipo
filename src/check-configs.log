@@ -1,0 +1,11 @@
+  default: ok, 11556 bytes of RAM free
+  RX_CAPTURE=1: ok, 9380 bytes of RAM free
+  DELAY_LOG=1: ok, 11060 bytes of RAM free
+  DEBUG=mic: ok, 19732 bytes of RAM free
+  DEBUG=p25: ok, 21860 bytes of RAM free
+  DEBUG=modem: ok, 17236 bytes of RAM free
+  DEBUG=vocoder: ok, 27524 bytes of RAM free
+  DEBUG=dmr: ok, 27172 bytes of RAM free
+  DEBUG=mic,p25: ok, 13636 bytes of RAM free
+  DEBUG=mic,modem: ok, 9028 bytes of RAM free
+  DEBUG=p25,modem: ok, 11156 bytes of RAM free
