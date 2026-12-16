@@ -10,4 +10,4 @@ Para cargar el firmware, hacer copias y revisar el handy. Pensado para Ubuntu y 
    Recién con la copia guardada aparte, **4** instalar el firmware.
 
 Las copias incluyen la calibración de tu radio: guardalas y no las compartas.
-El CPS original no se incluye: para la opción 5, poné tu `opendmr-cps.html` en la carpeta de la versión.
+La primera vez que abrís el CPS (opción 5) se baja el oficial de OpenDMR y se le agrega la pestaña Mapas; necesita internet.

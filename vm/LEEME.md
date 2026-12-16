@@ -8,4 +8,4 @@ Para quien usa Windows. **Cargar firmware es bajo tu responsabilidad.** Bajá `K
 4. Pasá el cable USB a la VM y abrí el menú: `bash /media/sf_compartida/herramientas/menu.sh`
 5. Primero cable, revisión y copia completa. Recién después, instalar el firmware.
 
-Instructivo de la máquina virtual: `manual/Instalacion-y-maquina-virtual.pdf`. El CPS original no se incluye.
+Instructivo de la máquina virtual: `manual/Instalacion-y-maquina-virtual.pdf`. La primera vez que abrís el CPS (opción 5) se baja el oficial de OpenDMR y se le agrega la pestaña Mapas; necesita internet.

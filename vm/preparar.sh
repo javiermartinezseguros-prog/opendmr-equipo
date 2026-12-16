@@ -7,7 +7,7 @@ A="$(cd "$(dirname "$0")" && pwd)"
 
 echo ">>> Programas (pide tu clave)"
 sudo apt-get update
-sudo apt-get install -y python3-serial python3-pil zenity wget
+sudo apt-get install -y python3-serial python3-pil zenity wget nodejs
 
 if ! command -v google-chrome >/dev/null; then
     echo ">>> Google Chrome (el CPS necesita Web Serial)"

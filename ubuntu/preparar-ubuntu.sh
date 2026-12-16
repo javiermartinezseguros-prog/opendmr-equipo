@@ -7,7 +7,7 @@ RAIZ="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 
 echo ">>> Programas (pide tu clave)"
 sudo apt-get update
-sudo apt-get install -y python3 python3-serial python3-pil zenity psmisc usbutils wget
+sudo apt-get install -y python3 python3-serial python3-pil zenity psmisc usbutils wget nodejs
 
 if ! command -v google-chrome >/dev/null 2>&1 && ! command -v google-chrome-stable >/dev/null 2>&1; then
     echo
