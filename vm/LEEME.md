@@ -8,4 +8,4 @@ Para quien usa Windows. **Cargar firmware es bajo tu responsabilidad.** Bajá `K
 4. Pasá el cable USB a la VM y abrí el menú: `bash /media/sf_compartida/herramientas/menu.sh`
 5. Primero cable, revisión y copia completa. Recién después, instalar el firmware.
 
-Instructivo de la máquina virtual: `manual/Instalacion-y-maquina-virtual.pdf`. La opción 5 abre MiHandy, MiHandy del equipo, que viene en la carpeta `mihandy/`: no baja nada. Para preparar mapas o actualizar satélites sí hace falta internet.
+Instructivo de la máquina virtual: `manual/Instalacion-y-maquina-virtual.pdf`. La opción 5 abre MiHandy, el CPS del equipo, que viene en la carpeta `mihandy/`: no baja nada. Para preparar mapas o actualizar satélites sí hace falta internet.

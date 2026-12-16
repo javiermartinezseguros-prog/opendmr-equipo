@@ -10,4 +10,4 @@ Para cargar el firmware, hacer copias y revisar el handy. Pensado para Ubuntu y 
    Recién con la copia guardada aparte, **4** instalar el firmware.
 
 Las copias incluyen la calibración de tu radio: guardalas y no las compartas.
-La opción 5 abre MiHandy, MiHandy del equipo, que viene en la carpeta `mihandy/`: no baja nada. Para preparar mapas o actualizar satélites sí hace falta internet.
+La opción 5 abre MiHandy, el CPS del equipo, que viene en la carpeta `mihandy/`: no baja nada. Para preparar mapas o actualizar satélites sí hace falta internet.
