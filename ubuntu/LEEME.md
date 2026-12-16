@@ -1,6 +1,6 @@
 # Handy DM-32UV en Ubuntu (sin máquina virtual)
 
-Para cargar el firmware, hacer copias y revisar el handy. Probado por el autor en Linux Mint/Ubuntu.
+Para cargar el firmware, hacer copias y revisar el handy. Pensado para Ubuntu y derivados, como Linux Mint.
 **Cargar firmware es bajo tu responsabilidad.** Lo más fácil es bajar `Kit-Ubuntu.zip` desde «Releases».
 
 1. Copiá la carpeta a tu computadora (no la uses desde un pendrive) y abrí una terminal ahí.
