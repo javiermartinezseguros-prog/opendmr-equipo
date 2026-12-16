@@ -48,3 +48,7 @@ node mapas-cps/armar.js opendmr-cps.html opendmr-cps-mapas.html
 ```
 
 Mapas: © colaboradores de OpenStreetMap. Alturas: AWS Terrain Tiles (SRTM).
+
+## Cargar en tu handy
+
+En «Releases» hay dos kits listos: **Kit-Ubuntu.zip** (ver [ubuntu/](ubuntu/LEEME.md)) y **Kit-VM.zip**, para máquina virtual (ver [vm/](vm/LEEME.md)).
