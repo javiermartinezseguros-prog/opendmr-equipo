@@ -7,7 +7,7 @@ cat > "$F" <<FIN
 [Desktop Entry]
 Type=Application
 Name=Handy DM-32UV
-Comment=CPS, respaldos y actualizar firmware
+Comment=MiHandy, respaldos y actualizar firmware
 Exec=qterminal -e bash /media/sf_compartida/herramientas/menu.sh
 Icon=system-software-update
 Terminal=false

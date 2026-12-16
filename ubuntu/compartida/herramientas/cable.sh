@@ -23,7 +23,7 @@ if [ ! -r "$P" ] || [ ! -w "$P" ]; then
     exit 1
 fi
 if fuser -s "$P" 2>/dev/null; then
-    echo "OK el cable está, pero lo está usando un programa (seguramente el CPS)."
+    echo "OK el cable está, pero lo está usando un programa (seguramente MiHandy)."
 else
     echo "OK el cable está y libre."
 fi

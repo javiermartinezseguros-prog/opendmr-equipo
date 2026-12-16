@@ -1,24 +1,13 @@
-// Seccion "Mapas" del CPS (nuestra). Se une al CPS con armar.js. Baja calles (OpenStreetMap) y alturas (AWS Terrain
-// Tiles, a partir de SRTM), arma las curvas de nivel, comprime todo y lo graba en la flash de datos del handy.
-//
-// Formato (little endian), zonas alineadas a 4 KB desde MAP_BASE:
-//   0 "OMP1"  4 u32 largo  8 i32 sur e5  12 i32 oeste e5  16 u16 columnas  18 u16 filas  20 u16 celda e5  22 u16 0
-//   24 char nombre[16]  40 u32 indice[columnas*filas+1] (desde el inicio de la zona)  luego las celdas
-//   celda: registros  u8 tipo, u8 puntos, puntos x (u8 x, u8 y)  x hacia el este, y hacia el norte, 0..255 = la celda
-//   tipos, en orden dentro de la celda: 0 ruta/avenida, 1 agua, 2 via, 3 curva maestra, 4 calle, 5 curva, 6 sendero
-const __ui_pages_maps = (() => {
-const { el, button, pageHead, progress, status, toast } = __ui_dom;
-const { app, linkFree, online, beginTransfer, endTransfer, render } = __ui_state;
+/* Mapas sin conexión: calles (OpenStreetMap) y curvas de nivel (AWS Terrain Tiles), comprimidos para el handy.
+   Formato "OMP1", zonas alineadas a 4 KB (app/map_view.c del firmware). */
+(function (raiz) {
+'use strict';
+const SECTOR = 4096, CELL = 1000, MAXIMO = 0xBF0000 - 0x800000, R = 111320;
+const sel = { lat: -34.6037, lon: -58.3816, km: 10, zoom: 12, name: '', step: 20, roads: true, water: true, rail: true, contours: true };
+let zones = [], previewRadius = 800;
 
-const MAP_BASE = 0x800000, MAP_END = 0xBF0000, SECTOR = 4096, CELL = 1000; // 0.01 grados
-const R = 111320; // metros por grado de latitud
-const sel = { lat: -34.6037, lon: -58.3816, km: 10, zoom: 12, name: '', step: 20,
-  roads: true, water: true, rail: true, contours: true };
-let zones = [], loaded = false, working = false, preview = null, previewRadius = 800;
-
-/* ---- guardado en el navegador ---- */
 const db = () => new Promise((ok, no) => {
-  const q = indexedDB.open('opendmr-mapas', 1);
+  const q = indexedDB.open('mihandy-mapas', 1);
   q.onupgradeneeded = () => q.result.createObjectStore('zonas', { keyPath: 'id' });
   q.onsuccess = () => ok(q.result);
   q.onerror = () => no(q.error);
@@ -28,11 +17,21 @@ const store = async (mode, fn) => {
     const d = await db();
     return await new Promise((ok, no) => {
       const tx = d.transaction('zonas', mode), q = fn(tx.objectStore('zonas'));
-      tx.oncomplete = () => ok(q?.result);
+      tx.oncomplete = () => ok(q && q.result);
       tx.onerror = () => no(tx.error);
     });
-  } catch (e) { return undefined; } // sin almacenamiento: las zonas quedan solo mientras la pagina esta abierta
+  } catch (e) { return undefined; }  // sin almacenamiento: quedan mientras la página está abierta
 };
+const cargar = async () => { if (!zones.length) zones = (await store('readonly', (s) => s.getAll())) || []; return zones; };
+const guardar = async (z) => { zones.push(z); await store('readwrite', (s) => s.put(z)); };
+const quitar = async (id) => { zones = zones.filter((z) => z.id !== id); await store('readwrite', (s) => s.delete(id)); };
+
+// una zona leída del handy: nombre, centro y lado salen de su cabecera
+function deDatos(data, i = 0) {
+  const v = new DataView(data.buffer, data.byteOffset), s = v.getInt32(8, true) / 1e5, w = v.getInt32(12, true) / 1e5;
+  const cols = v.getUint16(16, true), rows = v.getUint16(18, true), fin = data.subarray(24, 40).indexOf(0);
+  return { id: Date.now() + i, name: new TextDecoder().decode(data.subarray(24, 24 + (fin < 0 ? 16 : fin))), km: rows, lat: s + rows * 0.005, lon: w + cols * 0.005, data };
+}
 
 /* ---- geometria ---- */
 const bbox = () => {
@@ -110,9 +109,18 @@ async function fetchOsm(box) {
   if (sel.water) parts += `way[waterway~"^(river|stream|canal)$"]${a};way[natural~"^(water|coastline)$"]${a};relation[natural=water]${a};`;
   if (!parts) return [];
   const query = `[out:json][timeout:180][maxsize:268435456];(${parts});out geom${a};`;
-  const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: new URLSearchParams({ data: query }) });
-  if (!r.ok) throw new Error(`OpenStreetMap respondió ${r.status}; probá de nuevo en un minuto o con una zona más chica`);
-  return (await r.json()).elements;
+  const servidores = ['https://overpass-api.de', 'https://overpass.private.coffee', 'https://overpass.kumi.systems'];
+  let error = '';
+  for (const servidor of [...servidores, ...servidores]) {  // el principal suele estar lleno: se prueban otros
+    try {
+      const r = await fetch(servidor + '/api/interpreter', { method: 'POST', body: new URLSearchParams({ data: query }) });
+      const j = r.ok ? await r.json() : null;
+      if (j && j.elements && !/runtime error/i.test(j.remark || '')) return j.elements;
+      error = String(r.status);
+    } catch (e) { error = e.message; }
+    await new Promise((ok) => setTimeout(ok, 4000));
+  }
+  throw new Error(`Los servidores de OpenStreetMap no responden (${error}). Probá en unos minutos o con una zona más chica.`);
 }
 
 function osmLines(elements) {
@@ -282,39 +290,8 @@ async function addZone(say) {
   say('Comprimiendo…');
   const data = encode(box, lines, sel.name.trim() || `Zona ${zones.length + 1}`);
   const zone = { id: Date.now(), name: sel.name.trim() || `Zona ${zones.length + 1}`, km: sel.km, lat: sel.lat, lon: sel.lon, data };
-  zones.push(zone);
-  await store('readwrite', (s) => s.put(zone));
-  preview = zone;
+  await guardar(zone);
   return zone;
-}
-
-/* ---- grabado ---- */
-async function upload() {
-  if (!online()) { toast('Primero conectá el handy'); return; }
-  if (used() > MAP_END - MAP_BASE) { toast('No entra: sacá alguna zona'); return; }
-  if (!linkFree() || !beginTransfer()) return;
-  working = true;
-  try {
-    const total = used() + (used() < MAP_END - MAP_BASE ? SECTOR : 0);
-    const all = new Uint8Array(total).fill(0xFF); // el ultimo sector en 0xFF marca el final
-    let at = 0;
-    for (const z of zones) { all.set(z.data, at); at += aligned(z.data.length); }
-    await app.link.speedUp(0);
-    for (let o = 0; o < total; o += SECTOR) {
-      await app.link.writeVerifiedSector((MAP_BASE + o) / SECTOR, all.subarray(o, o + SECTOR), () => {}, true);
-      progress(o / SECTOR + 1, total / SECTOR);
-      status(`Grabando mapas ${Math.floor(100 * (o + SECTOR) / total)}%`);
-    }
-    status('Mapas grabados en el handy');
-    toast('Mapas grabados', 5000);
-  } catch (e) {
-    toast(`No se pudo grabar: ${e.message}. ¿El handy tiene el firmware con mapas?`, 9000);
-  } finally {
-    try { if (online()) { await app.link.speedDown(); await app.link.closeScreen(); } } catch (e) { /* el cable se cayo */ }
-    progress(0, 0);
-    working = false;
-    endTransfer();
-  }
 }
 
 /* ---- dibujo como en el handy ---- */
@@ -351,8 +328,8 @@ function drawPreview(cv, zone) {
 }
 
 /* ---- el mapa para elegir ---- */
-function chooser(redrawInfo) {
-  const cv = el('canvas', { width: 440, height: 440 });
+function chooser(cv) {
+  cv.width = cv.height = 440;
   cv.style.cssText = 'width:440px;max-width:100%;border-radius:10px;cursor:grab;background:#888;touch-action:none';
   const cache = chooser.cache ??= new Map();
   const world = () => 256 * 2 ** sel.zoom;
@@ -382,7 +359,7 @@ function chooser(redrawInfo) {
   };
   let drag = null;
   cv.addEventListener('pointerdown', (e) => { drag = [e.clientX, e.clientY]; cv.setPointerCapture(e.pointerId); });
-  cv.addEventListener('pointerup', () => { drag = null; redrawInfo(); });
+  cv.addEventListener('pointerup', () => { drag = null; });
   cv.addEventListener('pointermove', (e) => {
     if (!drag) return;
     const scale = 440 / cv.clientWidth;
@@ -399,75 +376,14 @@ function chooser(redrawInfo) {
   return { cv, draw, zoom };
 }
 
-async function search(text, map) {
-  if (!text.trim()) return;
-  try {
-    const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(text)}`);
-    const [hit] = await r.json();
-    if (!hit) { toast('No encontré ese lugar'); return; }
-    sel.lat = +hit.lat; sel.lon = +hit.lon; sel.zoom = 12;
-    map.draw();
-  } catch (e) { toast('No se pudo buscar (¿hay internet en la máquina virtual?)'); }
+async function buscar(text) {
+  const r = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(text)}`);
+  const [hit] = await r.json();
+  if (!hit) throw new Error('No encontré ese lugar.');
+  sel.lat = +hit.lat; sel.lon = +hit.lon; sel.zoom = 12;
 }
 
-function view(main) {
-  if (!loaded) {
-    loaded = true;
-    store('readonly', (s) => s.getAll()).then((all) => { if (all?.length) { zones = all; preview = all[0]; render(); } });
-  }
-  const map = chooser(() => {});
-  const note = el('p', { class: 'muted' }, working ? 'Trabajando…' : '');
-  const option = (key, label) => el('label', {}, el('input', { type: 'checkbox', checked: sel[key], onchange: (e) => { sel[key] = e.target.checked; } }), ` ${label} `);
-  const select = (key, values, label, after) => el('label', {}, `${label} `, el('select', { onchange: (e) => { sel[key] = +e.target.value; after?.(); } },
-    values.map(([v, text]) => el('option', { value: v, selected: sel[key] === v }, text))));
-  const find = el('input', { type: 'text', placeholder: 'Buscar una ciudad o lugar', onkeydown: (e) => { if (e.key === 'Enter') search(e.target.value, map); } });
-  const add = button('Preparar esta zona', 'download', async () => {
-    if (working) return;
-    working = true; add.disabled = true;
-    try {
-      const z = await addZone((t) => { note.textContent = t; });
-      toast(`«${z.name}» lista: ${Math.ceil(z.data.length / 1024)} KB`, 5000);
-    } catch (e) {
-      toast(e.message, 9000);
-    } finally {
-      working = false;
-      render();
-    }
-  }, 'primary');
-  const screen = el('canvas', { width: 240, height: 200 });
-  screen.style.cssText = 'width:360px;max-width:100%;border-radius:10px;background:#000';
-  drawPreview(screen, preview);
-  const radius = el('select', { onchange: (e) => { previewRadius = +e.target.value; drawPreview(screen, preview); } },
-    [200, 500, 800, 1000, 2000, 5000].map((m) => el('option', { value: m, selected: previewRadius === m }, m < 1000 ? `${m} m` : `${m / 1000} km`)));
-  const kb = Math.ceil(used() / 1024), max = (MAP_END - MAP_BASE) / 1024;
-  const list = zones.map((z) => el('p', {},
-    el('button', { onclick: () => { preview = z; sel.lat = z.lat; sel.lon = z.lon; render(); } }, 'Ver'), ' ',
-    el('button', { onclick: async () => { zones = zones.filter((q) => q !== z); if (preview === z) preview = zones[0] ?? null; await store('readwrite', (s) => s.delete(z.id)); render(); } }, 'Quitar'),
-    `  ${z.name} · ${z.km} km · ${Math.ceil(z.data.length / 1024)} KB`));
-  const wrap = el('div', { class: 'general-cards' },
-    el('div', { class: 'card form-card' },
-      el('h3', { class: 'card-title' }, '1. Elegí la zona'),
-      el('p', {}, find, ' ', el('button', { onclick: () => search(find.value, map) }, 'Buscar'), ' ',
-        el('button', { onclick: () => map.zoom(1) }, '+'), ' ', el('button', { onclick: () => map.zoom(-1) }, '−')),
-      map.cv,
-      el('p', {}, select('km', [[3, '3 km'], [5, '5 km'], [10, '10 km'], [20, '20 km'], [30, '30 km']], 'Lado del cuadrado', () => map.draw()), '  ',
-        el('input', { type: 'text', maxLength: 15, placeholder: 'Nombre', value: sel.name, oninput: (e) => { sel.name = e.target.value; } })),
-      el('p', {}, option('roads', 'Calles'), option('water', 'Agua'), option('rail', 'Vías'), option('contours', 'Curvas de nivel'),
-        select('step', [[10, 'cada 10 m'], [20, 'cada 20 m'], [50, 'cada 50 m'], [100, 'cada 100 m']], '')),
-      el('p', {}, add), note),
-    el('div', { class: 'card form-card' },
-      el('h3', { class: 'card-title' }, '2. Zonas preparadas'),
-      list.length ? list : el('p', { class: 'muted' }, 'Todavía no hay ninguna.'),
-      el('p', {}, `Ocupado: ${kb} de ${max} KB (${Math.round(100 * kb / max)}%)`),
-      el('p', {}, button('Cargar en el handy', 'upload', upload, 'primary')),
-      el('p', { class: 'muted' }, online() ? 'Se graban todas las zonas de la lista (reemplazan a las anteriores).' : 'Conectá el handy para poder cargarlas.'),
-      el('h3', { class: 'card-title' }, 'Cómo se va a ver'),
-      screen,
-      el('p', {}, 'Radio de la vista ', radius)));
-  wrap.style.overflow = 'auto';
-  main.append(pageHead('Mapas'), wrap);
-}
-
-return { view, _test: { sel, encode, addZone, upload, bbox, zones: () => zones, drawPreview, setRadius: (m) => { previewRadius = m; } } };
-})();
-if (typeof window !== 'undefined') window.__mapas = __ui_pages_maps;
+const MAPAS = { sel, MAXIMO, zonas: () => zones, cargar, guardar, quitar, deDatos, preparar: addZone, ocupado: used, buscar, elegir: chooser,
+  dibujar: (cv, z, radio) => { if (radio) previewRadius = radio; drawPreview(cv, z); }, encode, bbox };
+if (typeof module !== 'undefined') module.exports = MAPAS; else raiz.MAPAS = MAPAS;
+})(this);

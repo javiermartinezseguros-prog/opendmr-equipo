@@ -7,11 +7,11 @@ RAIZ="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 
 echo ">>> Programas (pide tu clave)"
 sudo apt-get update
-sudo apt-get install -y python3 python3-serial python3-pil zenity psmisc usbutils wget nodejs
+sudo apt-get install -y python3 python3-serial python3-pil zenity psmisc usbutils wget
 
 if ! command -v google-chrome >/dev/null 2>&1 && ! command -v google-chrome-stable >/dev/null 2>&1; then
     echo
-    echo ">>> Falta Google Chrome. El CPS necesita Web Serial y el Chromium de Ubuntu (snap) no lo deja usar bien."
+    echo ">>> Falta Google Chrome. MiHandy necesita Web Serial y el Chromium de Ubuntu (snap) no lo deja usar bien."
     read -r -p "    ¿Descargar e instalar Google Chrome desde dl.google.com? (s/n) " r
     if [ "$r" = "s" ]; then
         T="$(mktemp -d)"
@@ -19,7 +19,7 @@ if ! command -v google-chrome >/dev/null 2>&1 && ! command -v google-chrome-stab
         sudo apt-get install -y "$T/chrome.deb"
         rm -rf "$T"
     else
-        echo "    Sin Chrome no podés abrir el CPS (las demás opciones del menú sí andan)."
+        echo "    Sin Chrome no podés abrir MiHandy (las demás opciones del menú sí andan)."
     fi
 fi
 

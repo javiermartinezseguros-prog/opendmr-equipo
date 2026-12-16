@@ -17,13 +17,13 @@ hay_cable() {
     return 1
 }
 
-# El CPS (Chrome) tiene que soltar el puerto. En una PC de verdad NO se cierra Chrome a la fuerza:
-# se te pide que cierres la pestaña del CPS.
+# MiHandy (Chrome) tiene que soltar el puerto. En una PC de verdad NO se cierra Chrome a la fuerza:
+# se te pide que cierres la ventana de MiHandy.
 soltar_cable() {
     local r
     while [ -e "$P" ] && fuser -s "$P" 2>/dev/null; do
-        echo ">>> El cable lo está usando otro programa (seguramente el CPS en Chrome)."
-        read -r -p "    Cerrá la pestaña del CPS y apretá Enter (o escribí n para cancelar): " r || exit 1
+        echo ">>> El cable lo está usando otro programa (seguramente MiHandy en Chrome)."
+        read -r -p "    Cerrá la ventana de MiHandy y apretá Enter (o escribí n para cancelar): " r || exit 1
         [ "$r" = "n" ] && { echo "No se hizo nada."; exit 1; }
     done
     return 0

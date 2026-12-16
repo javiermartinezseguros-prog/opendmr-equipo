@@ -18,5 +18,5 @@ grabar() {
 terminado() {   # $1 = nombre de la version grabada
     echo "$1" > "$H/herramientas/version.txt"
     echo; echo ">>> LISTO. Apagá y prendé la radio. Versión: $1"
-    echo "    Si cambió de versión, cargá languages/es.json desde el CPS (Idiomas)."
+    echo "    Si cambió de versión, cargá el español desde MiHandy (Idiomas > Instalar español)."
 }

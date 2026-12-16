@@ -9,7 +9,7 @@ fi
 hay_cable || exit 1
 ls -l "$P"
 if fuser -s "$P" 2>/dev/null; then
-    echo "OK el cable está, pero lo está usando un programa (seguramente el CPS)."
+    echo "OK el cable está, pero lo está usando un programa (seguramente MiHandy)."
 else
     echo "OK el cable está y libre."
 fi

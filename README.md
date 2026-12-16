@@ -4,7 +4,7 @@ Firmware basado en [OpenDMR](https://github.com/va3bpf/OpenDMR) (VA3BPF / BG8AM,
 funciones pensadas para búsqueda y trabajo en equipo:
 
 - **Equipo**: hasta 8 compañeros con nombre, distancia y dirección (posiciones por DTMF, APRS o DMR).
-- **Mapas sin conexión** con calles, agua y curvas de nivel, elegidos desde una sección «Mapas» del CPS.
+- **Mapas sin conexión** con calles, agua y curvas de nivel, elegidos desde la sección «Mapas» de MiHandy.
 - **Recorrido**: registro del camino, guardado en el handy.
 - **Brújula** por GPS, **Buscar señal**, **Diagnóstico de canal**, **Espectro**, **Copiar frecuencia**.
 
@@ -25,7 +25,7 @@ Se mantiene la licencia de OpenDMR (`LICENSE`): **prohibido el uso comercial**. 
 | Carpeta | Contenido |
 |---|---|
 | `src/`, `tools/`, `docs/` | Firmware (lo agregado lleva el comentario `OWN`) |
-| `mapas-cps/` | La sección «Mapas» y el script que la une al CPS |
+| `mihandy/` | **MiHandy**, el programa para programar el Baofeng DM-32UV |
 | `vm/` | Scripts de la máquina virtual Linux (menú, respaldo, carga, recuperación) |
 | `windows/` | Ayudas para compilar en Windows sin Python ni sh |
 | `manual/` | Manual de funciones e instalación, en PDF |
@@ -39,13 +39,15 @@ en `p25/`. Con el compilador C-SKY (`csky-elfabiv2-gcc`): `make -C src`. En Wind
 
 Esos submódulos tienen su propia licencia. En «Releases» hay una versión armada para probar, con las licencias; uso no comercial.
 
-## CPS con mapas
+## Programar el Baofeng DM-32UV con MiHandy
 
-El CPS original no se incluye. Con tu copia de `opendmr-cps.html`:
+MiHandy es el CPS de este equipo: canales, zonas de 80, contactos, mensajes, satélites, temas, mapas, IDs DMR e idioma español.
 
-```
-node mapas-cps/armar.js opendmr-cps.html opendmr-cps-mapas.html
-```
+1. En «Releases», bajá `MiHandy.zip` y descomprimilo (o usá los kits, que ya lo traen).
+2. Abrí `index.html` con Google Chrome o Edge.
+3. Conectá el cable, prendé el handy, **Leer de la radio** y guardá esa copia antes de cambiar nada.
+
+Necesita este firmware OpenDMR. Probado en Linux; en Windows todavía no. Detalles y licencia: `mihandy/LEEME.md`.
 
 Mapas: © colaboradores de OpenStreetMap. Alturas: AWS Terrain Tiles (SRTM).
 

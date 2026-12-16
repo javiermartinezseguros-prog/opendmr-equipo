@@ -7,10 +7,10 @@ A="$(cd "$(dirname "$0")" && pwd)"
 
 echo ">>> Programas (pide tu clave)"
 sudo apt-get update
-sudo apt-get install -y python3-serial python3-pil zenity wget nodejs
+sudo apt-get install -y python3-serial python3-pil zenity wget
 
 if ! command -v google-chrome >/dev/null; then
-    echo ">>> Google Chrome (el CPS necesita Web Serial)"
+    echo ">>> Google Chrome (MiHandy necesita Web Serial)"
     T="$(mktemp -d)"
     wget -O "$T/chrome.deb" https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
     sudo apt-get install -y "$T/chrome.deb"

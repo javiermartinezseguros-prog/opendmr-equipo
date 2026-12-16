@@ -10,7 +10,7 @@ hay_cable() {
     return 1
 }
 
-soltar_cable() {   # el CPS tiene que soltar el puerto
+soltar_cable() {   # MiHandy tiene que soltar el puerto
     pkill chrome 2>/dev/null && sleep 2
     return 0
 }
