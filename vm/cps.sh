@@ -1,5 +1,5 @@
 #!/bin/bash
-# Abre MiHandy, MiHandy del equipo (Web Serial: hace falta Google Chrome; el Chromium en snap de Ubuntu no sirve)
+# Abre MiHandy, el CPS del equipo (Web Serial: hace falta Google Chrome; el Chromium en snap de Ubuntu no sirve)
 A="$(cd "$(dirname "$0")" && pwd)"
 for M in "$A/../mihandy" "$A/../../mihandy" "$A/../../../mihandy"; do [ -f "$M/index.html" ] && break; done
 [ -f "$M/index.html" ] || { echo "Falta la carpeta mihandy."; exit 1; }

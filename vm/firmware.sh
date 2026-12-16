@@ -61,7 +61,7 @@ confirmar "Batería cargada y cable bien puesto." || exit 0
 D="$H/respaldo-radio/antes-de-actualizar-$(date +%Y-%m-%d_%H%M%S)"
 mkdir -p "$D" || salir "No pude crear la carpeta del respaldo."
 ULT="$(ls -t "$(xdg-user-dir DOWNLOAD 2>/dev/null)"/*.opendmr 2>/dev/null | head -1)"
-[ -n "$ULT" ] && cp "$ULT" "$D/" && echo "Copiado tu último archivo dMiHandy: $(basename "$ULT")"
+[ -n "$ULT" ] && cp "$ULT" "$D/" && echo "Copiado tu último archivo de MiHandy: $(basename "$ULT")"
 
 # --- compatibilidad (de paso guarda la memoria de programa) ---
 revisar_handy "$BIN" "$D/program.bin"
