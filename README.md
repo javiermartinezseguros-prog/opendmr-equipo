@@ -37,7 +37,7 @@ Faltan los submódulos, que no se copian acá (ver `.gitmodules`):
 en `p25/`. Con el compilador C-SKY (`csky-elfabiv2-gcc`): `make -C src`. En Windows sin `sh`: ver `windows/`
 (los scripts tienen rutas fijas: ajustalas).
 
-Esos submódulos tienen su propia licencia: por eso este repositorio publica solo código y no binarios armados.
+Esos submódulos tienen su propia licencia. En «Releases» hay una versión armada para probar, con las licencias; uso no comercial.
 
 ## CPS con mapas
 

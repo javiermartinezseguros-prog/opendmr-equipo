@@ -45,7 +45,7 @@ const char *trx_chip_name(void); // "FD6818", "FD6818B"; NULL: an unknown ID (th
 void trx_start_ids(uint16_t *id, uint16_t *reg_3d); // 0x00 (the ID) and 0x3D as read at power on
 bool trx_rx_inverted(void); // the HR_C7000's RF_MODE receive inversion (bit 15), by the chip
 void trx_set_fm(uint8_t rx_volume); // the FM settings; rx_volume: the factory analog receive level (0x48)
-void trx_set_dmr(void);             // the DMR settings (bandwidth: DMR whatever "wide" says, until trx_set_fm())
+void trx_set_dmr(void);             // the DMR settings (bandwidth: DMR's, 25 kHz's if "wide", until trx_set_fm())
 // The analog demodulator (trx_set_fm() sets FM): AM, or SSB (USB and LSB alike, the tuning picks the sideband).
 // Receive only: AM and SSB use the 12.5 / 6.25 kHz filters whatever "wide" says.
 typedef enum {
@@ -58,6 +58,8 @@ void trx_am_gain_reset(void);   // AM: the gain from the top again (a retune)
 uint8_t trx_am_gain_step(void); // AM, every 25 ms: the gain set from the RSSI; the dB taken off (0 outside AM)
 
 
+// The reference crystal's error taken off every frequency word from now on (freq_cal.h): ppb, positive raises them
+void trx_set_correction(int32_t ppb);
 // radioSetFrequency(): AF muted, the band, the frequency, the bandwidth, receive on
 void trx_set_frequency(uint32_t frequency, bool wide);
 // Receiving, to a frequency a little apart (the same band and bandwidth: the satellites' Doppler correction, the VFO
@@ -97,5 +99,16 @@ void trx_read_signal(uint8_t *signal, uint8_t *noise);
 void trx_set_rx_tone(uint16_t tone); // CODEPLUG_CSS_NONE: off
 void trx_set_tx_tone(uint16_t tone);
 bool trx_rx_tone_detected(uint16_t tone);
+
+// The BK4819 / FD6818 scan blocks (both chips share these registers). The caller owns the receiver state: the
+// frequency scan moves the chip's PLL and the CSS scan writes REG_51; stop restores what it changed.
+void trx_frequency_scan_start(uint32_t center);    // REG_32: 0.2 s scan time, on; the chip scans around center
+bool trx_frequency_scan_poll(uint32_t *frequency); // true: finished, frequency in 10 Hz units
+void trx_frequency_scan_stop(void);
+void trx_css_scan_start(void);         // REG_51 / REG_30 in the BK4819 tone scan mode (0x0300), receive back on
+void trx_css_scan_stop(void);          // REG_51 back
+uint16_t trx_css_ctcss_raw(void);      // REG_68, the low 13 bits: the tone
+bool trx_css_dcs_word(uint32_t *word); // REG_69 / 6A: true when the CDCSS indicator says a word is there
+uint16_t trx_css_flags(void);          // REG_0C: bit 10 CTCSS, bit 14 CDCSS, bit 15 the inverted CDCSS
 
 #endif

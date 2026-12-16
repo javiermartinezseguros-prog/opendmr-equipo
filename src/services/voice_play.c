@@ -53,6 +53,7 @@
 #include "leds.h"
 #include "modem.h"
 #include "p25_radio.h"
+#include "radio.h"
 #include "radio_hooks.h"
 #include "voice_play.h"
 #include "settings.h"
@@ -265,7 +266,9 @@ static void write_block(bool play)
         return;
     }
     int16_t x[BLOCK];
-    bool voice = play && voice_block(x);
+    // squelch_amp (APRS channels): the samples come all the time, the squelch's noise too; taken from the queue (its
+    // timing kept) but mixed only while the squelch has the speaker on: a beep with it closed played that noise (#561)
+    bool voice = play && voice_block(x) && (!cfg.squelch_amp || radio_audio_heard());
     bool b = play && (beep_in != beep_out);
     const int16_t *bx = beep[beep_out % BEEP_BLOCKS];
     uint8_t block[MODEM_BEEP_BLOCK];
@@ -309,7 +312,7 @@ static void feed_task(void *arg)
             write_block(false);
             if (waited(PATH_SETTLE_MS)) {
                 p25_ev_log(51, (uint16_t)(pcm_in - pcm_out)); // the amplifier on (arg: frames queued)
-                amps(want_voice, want_beep);
+                amps(want_voice && !cfg.squelch_amp, want_beep);
                 go(AMP);
             }
             break;
@@ -332,7 +335,7 @@ static void feed_task(void *arg)
                 first_block = true;
                 agc_reset();
             }
-            amps(want_voice, want_beep);
+            amps(want_voice && !cfg.squelch_amp, want_beep);
             write_block(true);
             break;
         default: // STOP: the amplifier off, then the path back
@@ -424,6 +427,11 @@ void voice_play_end(void)
     wanted = false;
     call_on = false;
     have_first = false;
+}
+
+bool voice_play_idle(void)
+{
+    return state == OFF;
 }
 
 /* ---- the beeps (sound.c) ---- */

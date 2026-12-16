@@ -50,10 +50,12 @@ static uint16_t start_id, start_if;
 static bool dmr = false;  // the DMR settings are in (the bandwidth)
 static trx_demod_t demod = TRX_DEMOD_FM;
 
+// Digital: DMR's, or 25 kHz's when wide (NXDN96 receive, radio_rx.c: its +-2400 Hz 4FSK through DMR's 12.5 kHz mode
+// came out with 4 % of the symbols wrong, through 25 kHz's none, 2026-12-10)
 static trx_bandwidth_t bandwidth(bool wide)
 {
     if (dmr) {
-        return TRX_BANDWIDTH_DMR;
+        return wide ? TRX_BANDWIDTH_25 : TRX_BANDWIDTH_DMR;
     }
     if (demod == TRX_DEMOD_SSB) {
         return TRX_BANDWIDTH_6_25;
@@ -177,18 +179,35 @@ void trx_set_dmr(void)
 
 /* Frequency, receive, transmit */
 
+// The frequency correction (freq_cal.c): ppb x 2^32 / 10^9, so each word takes one multiplication (the DMR bursts
+// set theirs from an interrupt)
+static volatile int32_t correction_q32;
+
+void trx_set_correction(int32_t ppb)
+{
+    correction_q32 = (int32_t)(((int64_t)ppb * 4294967296LL) / 1000000000LL);
+}
+
+// The word for a frequency (10 Hz units) with the correction, rounded
+static uint32_t corrected(uint32_t frequency)
+{
+    int64_t delta = (((int64_t)frequency * correction_q32) + (1LL << 31)) >> 32;
+
+    return (uint32_t)((int64_t)frequency + delta);
+}
+
 void trx_set_frequency(uint32_t frequency, bool wide)
 {
     drv->idle();
     drv->set_band(frequency);
-    drv->set_frequency(frequency);
+    drv->set_frequency(corrected(frequency));
     drv->set_bandwidth(bandwidth(wide));
     drv->rx_on();
 }
 
 void trx_tune(uint32_t frequency)
 {
-    drv->tune(frequency);
+    drv->tune(corrected(frequency));
 }
 
 void trx_receive(bool wide)
@@ -231,12 +250,12 @@ void trx_transmit(bool wide)
 
 void trx_dmr_burst_tx(uint32_t frequency)
 {
-    drv->dmr_burst_tx(frequency);
+    drv->dmr_burst_tx(corrected(frequency));
 }
 
 void trx_dmr_burst_rx(uint32_t frequency)
 {
-    drv->dmr_burst_rx(frequency);
+    drv->dmr_burst_rx(corrected(frequency));
 }
 
 void trx_dmr_af(bool on)
@@ -316,4 +335,72 @@ void trx_set_tx_tone(uint16_t tone)
 bool trx_rx_tone_detected(uint16_t tone)
 {
     return drv->rx_tone_detected(tone);
+}
+
+/* The hardware scan blocks (the BK4819 registers the FD6818 copies) */
+
+void trx_frequency_scan_start(uint32_t center)
+{
+    trx_spi_write(0x38, (uint16_t)center);
+    trx_spi_write(0x39, (uint16_t)(center >> 16));
+    trx_spi_write(0x32, 0x0245); // 0.2 s scan time, scan on
+}
+
+bool trx_frequency_scan_poll(uint32_t *frequency)
+{
+    uint16_t high = trx_spi_read(0x0D);
+
+    if (high & 0x8000) {
+        return false; // still scanning
+    }
+    *frequency = ((uint32_t)(high & 0x07FF) << 16) | trx_spi_read(0x0E);
+    return true;
+}
+
+void trx_frequency_scan_stop(void)
+{
+    trx_spi_write(0x32, 0x0244); // scan off
+}
+
+static uint16_t css_mode_saved;
+static bool css_mode_valid;
+
+void trx_css_scan_start(void)
+{
+    css_mode_saved = trx_spi_read(0x51);
+    css_mode_valid = true;
+    // As the BK4819 tone scan (BK4819_CssScanStart()): mode off, REG_51 to the CDCSS scan, mode receive on again.
+    // Without the mode cycle the chip keeps the normal receive tone gate and does not fill the scan results.
+    trx_spi_write(0x30, 0x0000);
+    trx_spi_write(0x51, 0x0300); // CDCSS, the automatic bandwidths off (BK4819_SetScanFrequency())
+    trx_spi_write(0x30, 0xBFF1); // receive, as CONTROL_RX (trx_fd68xx.h)
+}
+
+void trx_css_scan_stop(void)
+{
+    if (css_mode_valid) {
+        trx_spi_write(0x51, css_mode_saved);
+        css_mode_valid = false;
+    }
+}
+
+uint16_t trx_css_flags(void)
+{
+    return trx_spi_read(0x0C); // bit 10 CTCSS, bit 14 CDCSS, bit 15 the inverted CDCSS (fd68xx_rx_tone_detected())
+}
+
+uint16_t trx_css_ctcss_raw(void)
+{
+    return trx_spi_read(0x68);
+}
+
+bool trx_css_dcs_word(uint32_t *word)
+{
+    uint16_t high = trx_spi_read(0x69);
+
+    if (high & 0x8000) {
+        return false;
+    }
+    *word = ((uint32_t)(high & 0x0FFF) << 12) | (trx_spi_read(0x6A) & 0x0FFF);
+    return true;
 }

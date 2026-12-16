@@ -145,6 +145,12 @@ static const ui_bit_t boot_screen = {
     .mask = SETTINGS_BIT_BOOT_SCREEN,
 };
 
+// The receive only bands of codeplug.c (180 - 200 and 520 - 999 MHz; from Peperina): off by default
+static const ui_bit_t extended_rx = {
+    .word = &settings.bitfield_options,
+    .mask = SETTINGS_BIT_EXTENDED_RX,
+};
+
 /* Default squelch of the three bands, in percent */
 
 static void squelch_format(int band, char *buffer, size_t size)
@@ -219,7 +225,7 @@ static const ui_bit_t dtmf_position_listen = {
 };
 
 // OWN: the short number (0-99) a colleague without a callsign is told apart by on the "Last heard"-like
-// notification (dtmf_position.c, quick_menu.c QM_SEND_POSITION). Kept in extra_options.h, not settings.h, like
+// notification (dtmf_position.c, channel_actions.c, send position). Kept in extra_options.h, not settings.h, like
 // sat_elevation above it: a plain number here, not a CPS field, so colleagues without CPS access can still set
 // their own on the radio itself.
 static void dtmf_sender_id_format(char *buffer, size_t size)
@@ -354,8 +360,33 @@ static const ui_custom_t ssb_tx_item = {
     .is_bool = true,
 };
 
+/* P25 trunking's voice channel hang (#498): after a followed call, on its voice channel this long (extra_options.h) */
+
+static void p25_hang_format(char *buffer, size_t size)
+{
+    uint32_t ms = extra_options_p25_hang_ms();
+
+    if ((ms % 1000) != 0) {
+        snprintf(buffer, size, "%lu.%lu s", (unsigned long)(ms / 1000), (unsigned long)((ms % 1000) / 100));
+    } else {
+        snprintf(buffer, size, "%lu s", (unsigned long)(ms / 1000));
+    }
+}
+
+static void p25_hang_change(int direction, uint8_t modifiers)
+{
+    (void)modifiers;
+    extra_options_set_p25_hang((uint8_t)CLAMP(extra_options_p25_hang() + direction, 0, EXTRA_OPTIONS_P25_HANGS - 1));
+}
+
+static const ui_custom_t p25_hang = {
+    .format = p25_hang_format,
+    .change = p25_hang_change,
+};
+
 static const ui_item_t radio_options_items[] = {
     {TEXT_BAND_LIMITS, ICONS_COUNT, UI_ITEM_CUSTOM, &band_limits, NULL},
+    {TEXT_EXTENDED_RX, ICONS_COUNT, UI_ITEM_BIT, &extended_rx, NULL},
     {TEXT_DMR_FILTER_TIMEOUT, ICONS_COUNT, UI_ITEM_NUMBER, &capture_timeout, NULL},
     {TEXT_SCAN_DELAY, ICONS_COUNT, UI_ITEM_NUMBER, &scan_delay, NULL},
     {TEXT_SCAN_DWELL_TIME, ICONS_COUNT, UI_ITEM_CUSTOM, &scan_dwell, NULL},
@@ -372,6 +403,7 @@ static const ui_item_t radio_options_items[] = {
     {TEXT_USER_POWER, ICONS_COUNT, UI_ITEM_CUSTOM, &user_power, NULL},
     {TEXT_DMR_CRC, ICONS_COUNT, UI_ITEM_BIT, &dmr_crc, NULL},
     {TEXT_SMS_FORMAT, ICONS_COUNT, UI_ITEM_CUSTOM, &sms_format_item, NULL},
+    {TEXT_P25_HANG, ICONS_COUNT, UI_ITEM_CUSTOM, &p25_hang, NULL},
     {TEXT_SSB_TX, ICONS_COUNT, UI_ITEM_CUSTOM, &ssb_tx_item, NULL},
     // OWN, at the end on purpose (menus.c has the same convention for its own new items)
     {TEXT_DTMF_POSITION_LISTEN, ICONS_COUNT, UI_ITEM_BIT, &dtmf_position_listen, NULL},

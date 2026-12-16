@@ -47,6 +47,7 @@ void radio_start(void); // the radio task
 // The channel to receive and transmit on (copied); the same channel again changes nothing. NULL: none (muted)
 void radio_set_channel(const codeplug_channel_t *channel);
 bool radio_get_channel(codeplug_channel_t *channel); // the channel given; false: none
+void radio_retune(void); // the channel tuned again (a new frequency correction, freq_cal.h)
 uint32_t radio_rx_frequency(void);                   // 0: no channel
 bool radio_channel_is_dmr(void);
 int radio_band_of(uint32_t frequency); // the band of the settings' squelch defaults: 0 VHF, 1 220 MHz, 2 UHF
@@ -149,7 +150,20 @@ void radio_set_scanning(bool on); // scanning: no receive beeps, no beacons or b
 bool radio_is_scanning(void);
 // The scan is the dual watch's: P25 trunk following allowed in it (radio_p25_follow_allowed())
 void radio_set_dual_watch(bool on);
+// The dual watch stays on the path it is on (a signal there, the hang after it): the APRS receiver may start (#541)
+void radio_set_dual_watch_held(bool held);
 // Scanning a digital channel: the strongest reading since the last retune settled, and how many (0: none yet)
 uint8_t radio_scan_peak(uint16_t *samples);
+
+// The FD6818 / BK4819 scan blocks (freq_scan_screen.c): the chip's frequency counter and its CTCSS / DCS result. The
+// caller owns the receiver: the frequency scan moves the PLL, the CSS scan writes REG_51; stop restores it
+void radio_frequency_scan_start(uint32_t center);
+bool radio_frequency_scan_poll(uint32_t *frequency); // true: finished, frequency in 10 Hz units
+void radio_frequency_scan_stop(void);
+void radio_css_scan_start(void);
+void radio_css_scan_stop(void);
+uint16_t radio_css_ctcss_raw(void);
+bool radio_css_dcs_word(uint32_t *word);
+uint16_t radio_css_flags(void); // REG_0C: bit 10 CTCSS, bit 14 CDCSS, bit 15 the inverted CDCSS
 
 #endif

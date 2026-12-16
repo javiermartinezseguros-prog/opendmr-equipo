@@ -563,7 +563,9 @@ radio_tx_check_t tx_check(const codeplug_channel_t *c, bool valid)
     if (!codeplug_mode_can_transmit(c->mode)) {
         return RADIO_TX_RX_MODE;
     }
-    if (!codeplug_frequency_can_transmit(c->tx_freq) || !in_band_limits(c->tx_freq)) {
+    // OWN: listening on an extended (receive only) band: no transmission, whatever the transmit frequency
+    if (codeplug_frequency_is_extended(c->rx_freq) || !codeplug_frequency_can_transmit(c->tx_freq) ||
+        !in_band_limits(c->tx_freq)) {
         return RADIO_TX_OUT_OF_BAND;
     }
     if ((c->mode == CODEPLUG_MODE_M17) || (c->mode == CODEPLUG_MODE_YSF) || (c->mode == CODEPLUG_MODE_DSTAR)) {

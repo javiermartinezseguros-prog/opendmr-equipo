@@ -7,13 +7,11 @@
  * frequency (VHF or UHF, analog FM) another radio is transmitting with, whether it uses a CTCSS/DCS subtone and
  * which, then save that into a new channel or load it straight into the VFO to answer on it.
  *
- * The two sweeps reuse the radio's own existing ones, not new DSP:
- *   - the carrier sweep steps the receive frequency across the whole VHF or UHF range of the radio (codeplug.c
- *     "bands": 137.0-180.0 / 280.0-520.0 MHz, 10 Hz units) with no tone set, SETTLE_MS a step (spectrum_screen.c's
- *     pattern, radio_signal_raw() replaced here by radio_audio_heard(): the plain noise squelch, no tone to gate it);
- *   - the tone sweep is the exact same idea as the VFO quick menu's "Tone Scan" (vfo_screen.c tone_scan_set() /
- *     tone_scan_step(), TONE_SCAN_MS a tone): each tone of tones.c in turn as the receive tone, radio_audio_heard()
- *     now also needs it to match (settings.analog_filter_level = 1, as there).
+ * The FM search uses the chip's own blocks (the engine of Peperina's freq_copy_screen.c, Pablog5395, itself after the
+ * UV-K5 firmware): the FD6818 frequency counter finds the carrier near the frequency it is aimed at (three results
+ * within 1 kHz lock it; a window of silence moves it 5 MHz on), then the chip's CTCSS / DCS scan reads the tone. The
+ * P25 search is ours: it steps the range looking for a control channel.
+ *
  * channel() hands the UI task the frequency/tone being tried (ui.h, ui_tune()): this screen never tunes the radio
  * itself. A key press during either sweep stops it where it is (as the VFO's tone scan does); SK1/SK2 move to the
  * next step. Saving mirrors quick_menu.c's "VFO --> New Chan" (codeplug_write_new_channel(), a free channel number,
@@ -21,14 +19,7 @@
  * then vfo_screen_save() + vfo_screen_show()) — except the new channel here is never added to a zone: the author can do
  * that afterwards from "Add to Zone" like any other channel, to avoid duplicating that logic here.
  *
- * DRAFT: written without a compiler and never run on the radio. Open points for the first test (shared with
- * spectrum_screen.c, which this one copies the sweep timing from):
- *   - SETTLE_MS / TONE_SCAN_MS: whether the synthesizer + squelch are really settled by then;
- *   - whether the speaker should be muted while the carrier sweep runs (it may play noise bursts, like scan.c's
- *     own channel scan already does today — not a new problem, but worth checking once there is real hardware);
- *   - a transmitter sitting mid-band with no subtone at all looks the same to the tone sweep as "never caught the
- *     right one": there is no explicit "no subtone, stop trying" key here beyond pressing a key to stop it, same
- *     limitation the existing VFO quick menu's tone scan already has.
+ * Not tried on the radio yet (14/12/2026): the chip search and the tone reading.
  *
  * OWN (10/12/2026): narrowing the sweep. the author's complaint, after using this for real: covering the whole VHF
  * (137-180 MHz) or, worse, the whole UHF (280-520 MHz, far wider than any one radio actually uses) 25 kHz at a time
@@ -49,6 +40,8 @@
 #include "list_screen.h"
 #include "radio.h"
 #include "tones.h"
+#include "hotspot.h"
+#include "systime.h"
 #include "vfo_screen.h"
 #include "sound.h"
 #include "settings.h"
@@ -62,9 +55,23 @@
 #define UHF_LOW  28000000
 #define UHF_HIGH 52000000
 
-#define STEP_10HZ     2500 // 25 kHz a step
-#define SETTLE_MS     60   // spectrum_screen.c SETTLE_MS
-#define TONE_SCAN_MS  200  // vfo_screen.c TONE_SCAN_MS
+// The chip search (Peperina's values)
+#define TICK_MS          10
+#define SETTLE_MS        60    // after a retune, before the carrier / the chip's scan is believed
+#define WINDOW_MS        400   // one 0.2 s chip sweep, and the time to see it finish
+#define SEARCH_MS        20000 // no signal by then: said so (long enough for the whole UHF band)
+#define HITS             3     // three results within 1 kHz: the carrier is stable
+#define STABLE_10HZ      100   // 1 kHz
+#define WINDOW_STEP_10HZ 500000 // 5 MHz: the next window when this one found nothing
+#define TONE_POLL_MS     50
+#define TONE_TIMEOUT_MS  1500  // the chip answers in 125 (CTCSS) / 171 (DCS) ms
+#define TONE_HITS        2     // the same tone twice
+#define TONE_REGS_MS     400   // before the scan registers are believed without a flag
+#define FLAG_DCS         0x4000 // REG_0C bit 14: a DCS received
+#define FLAG_DCS_INV     0x8000 // REG_0C bit 15: the inverted one
+#define FLAG_CTCSS       0x0400 // REG_0C bit 10
+#define SNAP_10HZ        30    // 300 Hz: the chip's count is a few hundred Hz off; close to the 12.5 kHz raster, snapped
+#define SEARCH_SQL       12    // a squelch the carrier check opens with
 #define SAVED_MS      3000 // how long "saved as channel N" stays
 
 // OWN (10/12/2026): SK2 at ST_PICK_BAND, a second kind of sweep that looks for a P25 control channel instead of
@@ -76,6 +83,7 @@
 
 // OWN (10/12/2026): a typed center frequency narrows either sweep to +/- one of these, instead of the whole band.
 // Same units as rx_freq (10 Hz): 50000 = 0.5 MHz, 200000 = 2 MHz, 500000 = 5 MHz
+#define FLAG4_WIDE     0x02 // 25 kHz, as most handhelds transmit
 #define FREQ_DIGITS    8 // xxx.xxxxx MHz, as vfo_screen.c's own frequency entry (FREQ_DIGITS there)
 #define FREQ_DOT_AFTER 3
 static const uint32_t SPAN_10HZ[] = {50000, 200000, 500000};
@@ -84,9 +92,9 @@ static const uint32_t SPAN_10HZ[] = {50000, 200000, 500000};
 
 typedef enum {
     ST_PICK_BAND,  // LEFT/RIGHT choose VHF or UHF; SK1 starts the carrier sweep, SK2 the P25 control-channel sweep
-    ST_BAND_SCAN,  // sweeping; a key stops it
-    ST_FOUND,      // stopped on a frequency; SK1 looks for the subtone, SK2 skips it
-    ST_TONE_SCAN,  // sweeping tones; a key, or a match, stops it
+    ST_BAND_SCAN,  // the chip searching; a key stops it
+    ST_CONFIRM,    // a frequency found: is the carrier there?
+    ST_TONE_SCAN,  // the chip reading the tone; a key, or a match, stops it
     ST_P25_SCAN,   // OWN: sweeping for a P25 TSDU (control channel); a key, or a match, stops it
     ST_CAPTURED,   // SK1 saves a new channel, SK2 loads it into the VFO in use
 } state_t;
@@ -94,7 +102,17 @@ typedef enum {
 static state_t state;
 static codeplug_channel_t channel; // what channel() hands the UI task; not on the UI task stack
 static int band;                   // 0 VHF, 1 UHF
-static int tone_first, tone_last;  // positions of tones.c covered by the sweep (all of them)
+static uint32_t deadline, give_up, regs_ready; // systime ms
+static uint32_t last_found;        // the last result of the chip's count, 10 Hz
+static uint32_t aimed;             // where the chip counts around. The receiver is not retuned meanwhile (it would
+                                   // break the count): the channel changes once the frequency is found
+static uint16_t last_tone;
+static int hits;
+static bool counting;              // the chip's frequency scan running
+static bool no_signal;             // the last search heard nothing
+static bool holding;               // the squelch filter and the scanning flag taken: put back by release()
+static uint8_t held_filter;
+static bool held_scanning;
 static char saved_text[48];
 static bool saved_shown;  // saved_text instead of the usual status line, until its timer (OWN: not counted in draw())
 static bool p25_found;    // OWN: ST_CAPTURED came from the P25 sweep, not the FM one (draw(), the save keys)
@@ -167,72 +185,253 @@ static void base_channel(void)
     channel.tx_tone = CODEPLUG_CSS_NONE;
 }
 
-static void start_band_scan(void)
+// The radio as it was before the search: the chip's scan blocks off, the squelch filter and the scanning flag back
+static void release(void)
 {
-    base_channel();
-    channel.rx_freq = sweep_low();
-    channel.tx_freq = channel.rx_freq;
-    settings.analog_filter_level = 0; // any carrier opens the squelch, no tone needed yet
-    state = ST_BAND_SCAN;
-    radio_set_scanning(true);
-    ui_timer_start(SETTLE_MS);
+    radio_frequency_scan_stop();
+    radio_css_scan_stop();
+    counting = false;
+    if (holding) {
+        settings.analog_filter_level = held_filter;
+        radio_set_scanning(held_scanning);
+        holding = false;
+    }
 }
 
-// One SETTLE_MS tick of the carrier sweep; true: found (the squelch opened)
+static void hold(void)
+{
+    if (!holding) {
+        held_filter = settings.analog_filter_level;
+        held_scanning = radio_is_scanning();
+        holding = true;
+    }
+    settings.analog_filter_level = 1; // the chip's CTCSS / DCS gate
+    radio_set_scanning(true);
+}
+
+static void tune(uint32_t frequency)
+{
+    channel.rx_freq = frequency;
+    channel.tx_freq = frequency;
+}
+
+static void to_pick_band(bool silent)
+{
+    ui_timer_stop();
+    release();
+    base_channel(); // back to FM, as a fresh enter()
+    tune(narrowed ? center_freq : band_low());
+    channel.flag4 |= CODEPLUG_FLAG4_RX_ONLY;
+    state = ST_PICK_BAND;
+    no_signal = silent;
+}
+
+static bool radio_busy(void)
+{
+    return radio_is_transmitting() || hotspot_active();
+}
+
+// Where a search starts: the typed center, else the frequency in use when it is in the band, else the usual place
+static uint32_t search_start(void)
+{
+    codeplug_channel_t active;
+
+    if (narrowed) {
+        return center_freq;
+    }
+    if (radio_get_channel(&active) && (active.rx_freq >= band_low()) && (active.rx_freq <= band_high())) {
+        return active.rx_freq;
+    }
+    return (band == 0) ? 14550000 : 46000000;
+}
+
+static void start_band_scan(void)
+{
+    uint32_t start = search_start();
+
+    if (radio_busy()) {
+        sound_play(SOUND_ERROR);
+        return;
+    }
+    base_channel();
+    channel.sql = SEARCH_SQL;
+    channel.flag4 = CODEPLUG_FLAG4_RX_ONLY | FLAG4_WIDE;
+    tune(start);
+    aimed = start;
+    hold();
+    saved_shown = false;
+    no_signal = false;
+    p25_found = false;
+    counting = false;
+    hits = 0;
+    last_found = 0;
+    deadline = systime_get_ms() + SETTLE_MS;
+    give_up = systime_get_ms() + SEARCH_MS;
+    state = ST_BAND_SCAN;
+    ui_timer_start(TICK_MS);
+}
+
+static void count_from(uint32_t frequency, uint32_t now)
+{
+    aimed = frequency;
+    radio_frequency_scan_start(frequency);
+    counting = true;
+    deadline = now + WINDOW_MS;
+}
+
 static bool band_scan_step(void)
 {
-    if (radio_audio_heard()) {
-        state = ST_FOUND;
-        radio_set_scanning(false);
-        sound_play(SOUND_ACK);
+    uint32_t now = systime_get_ms();
+    uint32_t frequency;
+
+    if (radio_busy()) {
+        to_pick_band(false);
         return true;
     }
-    channel.rx_freq += STEP_10HZ;
-    if (channel.rx_freq > sweep_high()) {
-        channel.rx_freq = sweep_low();
+    ui_timer_start(TICK_MS);
+    if (!counting) {
+        if ((int32_t)(now - deadline) < 0) {
+            return false;
+        }
+        count_from(channel.rx_freq, now);
+        return true;
     }
-    channel.tx_freq = channel.rx_freq;
-    ui_timer_start(SETTLE_MS);
+    if ((int32_t)(now - give_up) >= 0) {
+        to_pick_band(true);
+        return true;
+    }
+    if (radio_frequency_scan_poll(&frequency)) {
+        radio_frequency_scan_stop();
+        counting = false;
+        if ((frequency >= sweep_low()) && (frequency <= sweep_high())) {
+            uint32_t off = (frequency > last_found) ? (frequency - last_found) : (last_found - frequency);
+
+            hits = (off < STABLE_10HZ) ? (hits + 1) : 1;
+            last_found = frequency;
+            if (hits >= HITS) {
+                tune(frequency); // the UI task retunes after this event
+                state = ST_CONFIRM;
+                deadline = now + SETTLE_MS;
+                return true;
+            }
+            count_from(frequency, now);
+            return true;
+        }
+    }
+    if ((int32_t)(now - deadline) >= 0) { // nothing here: the next window
+        uint32_t next = aimed + WINDOW_STEP_10HZ;
+
+        if (next > sweep_high()) {
+            next = sweep_low() + ((next - sweep_low()) % (sweep_high() - sweep_low() + 1u));
+        }
+        radio_frequency_scan_stop();
+        hits = 0;
+        last_found = 0;
+        count_from(next, now);
+    }
     return true;
 }
 
-static void start_tone_scan(void)
+static bool confirm_step(void)
 {
-    tone_first = 0;
-    tone_last = 0;
-    for (int p = 1; p < tones_count(); p++) {
-        tone_first = (tone_first == 0) ? p : tone_first;
-        tone_last = p;
+    uint32_t now = systime_get_ms();
+
+    if (radio_busy()) {
+        to_pick_band(false);
+        return true;
     }
-    if (tone_first == 0) { // no tones at all in tones.c: shouldn't happen, skip straight to captured
-        channel.rx_tone = CODEPLUG_CSS_NONE;
-        channel.tx_tone = CODEPLUG_CSS_NONE;
-        state = ST_CAPTURED;
-        return;
+    if ((int32_t)(now - deadline) < 0) {
+        ui_timer_start(TICK_MS);
+        return false;
     }
-    channel.rx_tone = tones_at(tone_first);
-    settings.analog_filter_level = 1; // the tone now gates the squelch too
+    if (!radio_has_carrier()) { // noise: search on from there
+        state = ST_BAND_SCAN;
+        hits = 0;
+        last_found = 0;
+        count_from(channel.rx_freq, now);
+        ui_timer_start(TICK_MS);
+        return true;
+    }
+    radio_css_scan_start();
+    last_tone = CODEPLUG_CSS_NONE;
+    hits = 0;
+    deadline = now + TONE_TIMEOUT_MS;
+    regs_ready = now + TONE_REGS_MS;
     state = ST_TONE_SCAN;
-    radio_set_scanning(true);
-    ui_timer_start(TONE_SCAN_MS);
+    ui_timer_start(200); // the registers may hold an older tone before
+    return true;
+}
+
+// The frequency and tone as they will be saved
+static void capture(uint16_t tone)
+{
+    uint32_t frequency = channel.rx_freq;
+    uint32_t rest = frequency % 1250;
+
+    if (rest <= SNAP_10HZ) {
+        frequency -= rest;
+    } else if (rest >= (1250 - SNAP_10HZ)) {
+        frequency += 1250 - rest;
+    }
+    ui_timer_stop();
+    release();
+    tune(frequency);
+    channel.rx_tone = tone;
+    channel.tx_tone = tone;
+    channel.sql = 0; // the band's default
+    state = ST_CAPTURED;
+    sound_play(SOUND_ACK);
 }
 
 static bool tone_scan_step(void)
 {
-    int position;
+    uint32_t now = systime_get_ms();
+    uint16_t tone = CODEPLUG_CSS_NONE;
+    uint16_t flags;
+    uint32_t word;
 
-    if (radio_audio_heard()) {
-        channel.tx_tone = channel.rx_tone;
-        state = ST_CAPTURED;
-        radio_set_scanning(false);
-        sound_play(SOUND_ACK);
+    if (radio_busy()) {
+        to_pick_band(false);
         return true;
     }
-    position = tones_position(channel.rx_tone);
-    position = (position >= tone_last) ? tone_first : (position + 1);
-    channel.rx_tone = tones_at(position);
-    ui_timer_start(TONE_SCAN_MS);
-    return true;
+    flags = radio_css_flags();
+    // The chip's flags say what it heard and the DCS polarity, which must guide the search: an inverted word is also a
+    // rotated normal word of another code (D465I would read as D331N)
+    if (flags & (FLAG_DCS | FLAG_DCS_INV)) {
+        bool inverted = (flags & FLAG_DCS_INV) != 0;
+
+        if (radio_css_dcs_word(&word)) {
+            tone = tones_from_css_dcs_polarity(word, inverted);
+            if (tone == CODEPLUG_CSS_NONE) {
+                tone = tones_from_css_dcs_polarity(word, !inverted);
+            }
+        }
+    } else if (flags & FLAG_CTCSS) {
+        tone = tones_from_css_ctcss(radio_css_ctcss_raw());
+    } else if ((int32_t)(now - regs_ready) >= 0) { // the FD6818 does not always raise a flag: the registers, DCS first
+        if (radio_css_dcs_word(&word)) {
+            tone = tones_from_css_dcs(word);
+        }
+        if (tone == CODEPLUG_CSS_NONE) {
+            tone = tones_from_css_ctcss(radio_css_ctcss_raw());
+        }
+    }
+    if (tone != CODEPLUG_CSS_NONE) {
+        hits = (tone == last_tone) ? (hits + 1) : 1;
+        last_tone = tone;
+        if (hits >= TONE_HITS) {
+            capture(tone);
+            return true;
+        }
+    } else {
+        hits = 0;
+    }
+    if ((int32_t)(now - deadline) >= 0) {
+        capture(CODEPLUG_CSS_NONE); // a carrier with no tone
+        return true;
+    }
+    ui_timer_start(TONE_POLL_MS);
+    return false;
 }
 
 static void start_p25_scan(void)
@@ -319,6 +518,8 @@ static void enter(void *arg)
     p25_found = false;
     narrowed = false;
     span_index = SPAN_DEFAULT;
+    no_signal = false;
+    release();
     digit_entry_stop(&center_entry);
     base_channel();
     channel.rx_freq = band_low();
@@ -328,7 +529,8 @@ static void enter(void *arg)
 
 static void leave(void)
 {
-    radio_set_scanning(false);
+    release();
+    radio_set_scanning(false); // the P25 search
     digit_entry_stop(&center_entry);
 }
 
@@ -337,6 +539,7 @@ static bool handle(const ui_event_t *ev)
     if (ev->type == UI_EVENT_TIMER) {
         switch (state) {
         case ST_BAND_SCAN: return band_scan_step();
+        case ST_CONFIRM: return confirm_step();
         case ST_TONE_SCAN: return tone_scan_step();
         case ST_P25_SCAN: return p25_scan_step();
         default:
@@ -353,15 +556,13 @@ static bool handle(const ui_event_t *ev)
         return true;
     }
     if (ev->type == UI_EVENT_KEY_PRESS) {
-        // A key during a sweep stops it where it is, as the VFO's own tone scan does
+        // A key stops the search (back to the band) or the tone reading (the frequency is kept, without a tone)
         if (state == ST_BAND_SCAN) {
-            state = ST_FOUND;
-            radio_set_scanning(false);
+            to_pick_band(false);
             return true;
         }
-        if (state == ST_TONE_SCAN) {
-            state = ST_CAPTURED;
-            radio_set_scanning(false);
+        if ((state == ST_CONFIRM) || (state == ST_TONE_SCAN)) {
+            capture(CODEPLUG_CSS_NONE);
             return true;
         }
         if (state == ST_P25_SCAN) {
@@ -378,6 +579,7 @@ static bool handle(const ui_event_t *ev)
             if (state == ST_PICK_BAND) {
                 band = 1 - band;
                 narrowed = false; // a center typed for the other band wouldn't mean anything here
+                no_signal = false;
                 channel.rx_freq = band_low();
                 channel.tx_freq = channel.rx_freq;
                 return true;
@@ -404,8 +606,6 @@ static bool handle(const ui_event_t *ev)
         case UI_KEY_SK1:
             if (state == ST_PICK_BAND) {
                 start_band_scan();
-            } else if (state == ST_FOUND) {
-                start_tone_scan();
             } else if (state == ST_CAPTURED) {
                 // A found P25 control channel keeps RX_ONLY: nothing here transmits on someone else's trunked
                 // system (channel_details.c still lets the author turn that off by hand, on purpose)
@@ -418,12 +618,6 @@ static bool handle(const ui_event_t *ev)
         case UI_KEY_SK2:
             if (state == ST_PICK_BAND) {
                 start_p25_scan();
-                return true;
-            }
-            if (state == ST_FOUND) {
-                channel.rx_tone = CODEPLUG_CSS_NONE;
-                channel.tx_tone = CODEPLUG_CSS_NONE;
-                state = ST_CAPTURED;
                 return true;
             }
             if (state == ST_CAPTURED) {
@@ -515,7 +709,8 @@ static void draw_pick_band(void)
     if (saved_shown) {
         message(saved_text, 190, 42, THEME_COLOUR_RX);
     } else {
-        message(text(TEXT_FREQ_SCAN_HINT), 190, 42, THEME_COLOUR_TEXT_LABEL);
+        message(text(no_signal ? TEXT_FREQ_SCAN_NO_SIGNAL : TEXT_FREQ_SCAN_HINT), 190, 42,
+                no_signal ? THEME_COLOUR_WARNING : THEME_COLOUR_TEXT_LABEL);
     }
     side_button(WIDGET_SAFE, "SK1", TEXT_FREQ_SCAN_SK1_SCAN, true);
     side_button(122, "SK2", TEXT_FREQ_SCAN_SK2_P25, false);
@@ -534,7 +729,7 @@ static void draw_result(bool sweeping)
     draw_text(26, 68, text(TEXT_FREQ_SCAN_FREQ), &font_roboto12, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_DIM);
     draw_text(222, 68, (channel.rx_freq < UHF_LOW) ? "VHF  MHz" : "UHF  MHz", &font_roboto12, FONT_ALIGN_RIGHT,
               THEME_COLOUR_TEXT_DIM);
-    digit_entry_format_frequency(channel.rx_freq, freq_text, sizeof(freq_text));
+    digit_entry_format_frequency((state == ST_BAND_SCAN) ? aimed : channel.rx_freq, freq_text, sizeof(freq_text));
     width = freq_text_width(&FREQ_STYLE_VFO, freq_text, strlen(freq_text));
     freq_text_draw((FB_WIDTH - width) / 2 + 4, 92, freq_text, &FREQ_STYLE_VFO, THEME_COLOUR_TEXT);
 
@@ -551,12 +746,14 @@ static void draw_result(bool sweeping)
     } else {
         tones_format(channel.rx_tone, tone_text, sizeof(tone_text));
         label_value_card(152, 40, text(TEXT_FREQ_SCAN_TONE),
-                         (tone_text[0] != '\0') ? tone_text : text(TEXT_FREQ_SCAN_NO_TONE));
+                         (tone_text[0] != '\0')   ? tone_text
+                         : (state == ST_CAPTURED) ? text(TEXT_FREQ_SCAN_NO_TONE)
+                                                  : "--");
     }
 
     switch (state) {
     case ST_BAND_SCAN: status = TEXT_FREQ_SCAN_SCANNING; break;
-    case ST_FOUND: status = TEXT_FREQ_SCAN_FOUND; break;
+    case ST_CONFIRM:
     case ST_TONE_SCAN: status = TEXT_FREQ_SCAN_TONE_SCANNING; break;
     case ST_P25_SCAN: status = TEXT_FREQ_SCAN_P25_SCANNING; break;
     default: status = p25_found ? TEXT_FREQ_SCAN_P25_FOUND : TEXT_FREQ_SCAN_CAPTURED; break;
@@ -567,10 +764,7 @@ static void draw_result(bool sweeping)
         message(text(status), 195, 40, THEME_COLOUR_TEXT_LABEL);
     }
 
-    if (state == ST_FOUND) {
-        side_button(WIDGET_SAFE, "SK1", TEXT_FREQ_SCAN_SK1_TONE, true);
-        side_button(122, "SK2", TEXT_FREQ_SCAN_SK2_NO_TONE, false);
-    } else if (state == ST_CAPTURED) {
+    if (state == ST_CAPTURED) {
         side_button(WIDGET_SAFE, "SK1", TEXT_FREQ_SCAN_SK1_CHANNEL, true);
         side_button(122, "SK2", TEXT_FREQ_SCAN_SK2_VFO, false);
     }
@@ -579,7 +773,8 @@ static void draw_result(bool sweeping)
 static void draw(void)
 {
     bars_status_t bar = {0};
-    bool sweeping = (state == ST_BAND_SCAN) || (state == ST_TONE_SCAN) || (state == ST_P25_SCAN);
+    bool sweeping = (state == ST_BAND_SCAN) || (state == ST_CONFIRM) || (state == ST_TONE_SCAN) ||
+                    (state == ST_P25_SCAN);
 
     bar.state = radio_audio_heard() ? BARS_RECEIVING : BARS_IDLE;
     bars_draw_status(&bar);

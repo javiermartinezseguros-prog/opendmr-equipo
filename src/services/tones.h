@@ -46,4 +46,15 @@ uint16_t tones_step(uint16_t tone, int step); // stops at the ends
 
 void tones_format(uint16_t tone, char *out, size_t size); // "88.5Hz", "D023N", "" for none
 
+// The FD6818's CTCSS / DCS scan result (REG_68 / 69 / 6A, as the BK4819's): the nearest standard tone within 1 Hz,
+// and the DCS code word (23 bits, rotations and the inverted code tried). CODEPLUG_CSS_NONE: none.
+uint16_t tones_from_css_ctcss(uint16_t raw);
+uint16_t tones_from_css_dcs(uint32_t word);
+// With the polarity the chip reports (REG_0C bit 15: the inverted CDCSS): only that side's rotations are tried, so an
+// inverted code is never read as the normal code whose rotated word it also is.
+uint16_t tones_from_css_dcs_polarity(uint32_t word, bool inverted);
+// The other code that sounds the same on the air (an inverted DCS word is also a rotated normal word of another code):
+// D155I for D731N, D731N for D155I. CODEPLUG_CSS_NONE for a tone that is not DCS.
+uint16_t tones_dcs_reverse(uint16_t tone);
+
 #endif

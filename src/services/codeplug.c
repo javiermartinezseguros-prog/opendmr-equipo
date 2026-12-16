@@ -40,6 +40,7 @@
 #include "task.h"
 #include "flash.h"
 #include "codeplug.h"
+#include "settings.h" // SETTINGS_BIT_EXTENDED_RX
 #include "power.h"
 #include "tones.h"
 
@@ -526,38 +527,98 @@ static void power_off_save(void)
  */
 
 // RADIO_HARDWARE_FREQUENCY_BANDS (trx.c, not the datasheet ranges): VHF, 220 MHz, UHF, in 10 Hz; and below VHF the
-// aviation band, receive only (the FD6818 tunes there, the front end is not made for it: less sensitive)
-static const struct {
-    uint32_t min;
-    uint32_t max;
-    bool tx;
-} bands[] = {
-    {10800000, 13699750, false},
-    {13700000, 18000000, true},
-    {20000000, 27997500, true},
-    {28000000, 52000000, true},
+// aviation band, receive only (the FD6818 tunes there, the front end is not made for it: less sensitive). The
+// extended bands are receive only, off by default, and out of the front end's filters: 180 - 200 MHz and 520 -
+// 999,99999 MHz (the driver's top band row already covers >= 740 MHz; 740 - 999,99999 is experimental: no PLL
+// lock or sensitivity measurements yet). The 8-digit display and BCD storage need no change: 999,99999 fits.
+static const codeplug_band_t bands[] = {
+    {10800000, 13699750, false, false}, // aviation
+    {13700000, 18000000, true, false},  // VHF
+    {18000001, 19999999, false, true},  // 180 - 200 MHz
+    {20000000, 27997500, true, false},  // 220 MHz
+    {28000000, 52000000, true, false},  // UHF
+    {52000001, 99999999, false, true},  // 520 - 999,99999 MHz (extended RX)
 };
 
-static int band_index(uint32_t frequency)
+static bool extended_rx(void)
+{
+    return (settings.bitfield_options & SETTINGS_BIT_EXTENDED_RX) != 0;
+}
+
+// all: the extended bands too, whether the option is on or not
+static int band_index(uint32_t frequency, bool all)
 {
     for (int i = 0; i < (int)(sizeof(bands) / sizeof(bands[0])); i++) {
-        if ((frequency >= bands[i].min) && (frequency <= bands[i].max)) {
+        if ((!bands[i].extended || all || extended_rx()) && (frequency >= bands[i].min) &&
+            (frequency <= bands[i].max)) {
             return i;
         }
     }
     return -1;
 }
 
+static bool frequency_is_known(uint32_t frequency)
+{
+    return band_index(frequency, true) >= 0;
+}
+
+int codeplug_band_count(void)
+{
+    int count = 0;
+
+    for (int i = 0; i < (int)(sizeof(bands) / sizeof(bands[0])); i++) {
+        if (!bands[i].extended || extended_rx()) {
+            count++;
+        }
+    }
+    return count;
+}
+
+const codeplug_band_t *codeplug_band(int index)
+{
+    for (int i = 0; i < (int)(sizeof(bands) / sizeof(bands[0])); i++) {
+        if ((!bands[i].extended || extended_rx()) && (index-- == 0)) {
+            return &bands[i];
+        }
+    }
+    return NULL;
+}
+
 bool codeplug_frequency_is_valid(uint32_t frequency)
 {
-    return band_index(frequency) >= 0;
+    return band_index(frequency, false) >= 0;
 }
 
 bool codeplug_frequency_can_transmit(uint32_t frequency)
 {
-    int i = band_index(frequency);
+    int i = band_index(frequency, false);
 
     return (i >= 0) && bands[i].tx;
+}
+
+bool codeplug_frequency_is_extended(uint32_t frequency)
+{
+    int i = band_index(frequency, true);
+
+    return (i >= 0) && bands[i].extended;
+}
+
+bool codeplug_frequency_supports_mode(uint32_t frequency, uint8_t mode)
+{
+    return !codeplug_frequency_is_extended(frequency) || codeplug_mode_is_analog(mode);
+}
+
+uint8_t codeplug_mode_step_for_frequency(uint32_t frequency, uint8_t mode, int direction)
+{
+    uint8_t next = mode;
+
+    for (int i = 0; i < CODEPLUG_MODES; i++) {
+        next = codeplug_mode_step(next, direction);
+        if (codeplug_frequency_supports_mode(frequency, next)) {
+            return next;
+        }
+    }
+    return mode;
 }
 
 bool codeplug_write_channel(int number, const codeplug_channel_t *channel)
@@ -611,7 +672,7 @@ bool codeplug_read_vfo(int vfo, codeplug_channel_t *channel)
 
     channel_from_codeplug(channel);
     channel->not_in_codeplug_flag = ((vfo == CODEPLUG_VFO_A) ? 0x01 : 0x03);
-    if (!ok || !codeplug_frequency_is_valid(channel->rx_freq) || !codeplug_frequency_is_valid(channel->tx_freq)) {
+    if (!ok || !frequency_is_known(channel->rx_freq) || !frequency_is_known(channel->tx_freq)) {
         channel->mode = CODEPLUG_MODE_FM;
         channel->rx_freq = channel->tx_freq = VFO_DEFAULT_FREQUENCY;
         channel->rx_tone = channel->tx_tone = CODEPLUG_CSS_NONE;

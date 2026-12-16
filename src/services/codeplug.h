@@ -132,17 +132,26 @@ typedef struct {
 #define CODEPLUG_P25_NAC_RX_ANY  0xF7E // receive: any NAC (0xF7F too, the repeater's)
 #define CODEPLUG_P25_NAC_MAX     0xFFF
 // A P25 trunked system's control channel (channel details, P25 trunking): trunk following takes its grants
-// (p25_radio.c), it never transmits. flag3 (byte 50), used by nothing else; the CPS keeps it
+// (p25_radio.c), it never transmits. NXDN96 (channel details, Rate): an NXDN channel at 9600 bps (4800 symbols/s,
+// 12.5 kHz), received only (nxdn_radio.c sends NXDN48); without it NXDN48. flag3 (byte 50), used by nothing else; the
+// CPS keeps it. A bit of its own, not the bandwidth's (flag4 0x02): the bandwidth row doesn't choose the rate, and a
+// P25 control channel switched to NXDN is NXDN48
 #define CODEPLUG_FLAG3_P25_TRUNK 0x01
+#define CODEPLUG_FLAG3_NXDN96    0x02
 #define CODEPLUG_FLAG4_RX_ONLY   0x04
 static inline bool codeplug_channel_p25_trunk(const codeplug_channel_t *channel)
 {
     return (channel->mode == CODEPLUG_MODE_P25) && (channel->flag3 & CODEPLUG_FLAG3_P25_TRUNK);
 }
-// Never transmits: RX only, or a P25 control channel
+static inline bool codeplug_channel_nxdn96(const codeplug_channel_t *channel)
+{
+    return (channel->mode == CODEPLUG_MODE_NXDN) && (channel->flag3 & CODEPLUG_FLAG3_NXDN96);
+}
+// Never transmits: RX only, a P25 control channel, or NXDN96 (received only: nxdn_radio.c sends NXDN48)
 static inline bool codeplug_channel_rx_only(const codeplug_channel_t *channel)
 {
-    return (channel->flag4 & CODEPLUG_FLAG4_RX_ONLY) || codeplug_channel_p25_trunk(channel);
+    return (channel->flag4 & CODEPLUG_FLAG4_RX_ONLY) || codeplug_channel_p25_trunk(channel) ||
+           codeplug_channel_nxdn96(channel);
 }
 static inline uint16_t codeplug_p25_nac(const codeplug_channel_t *channel)
 {
@@ -407,10 +416,33 @@ bool codeplug_write_vfo(int vfo, const codeplug_channel_t *channel);
 // The power (libre_dmr_power: 1 - 10) into every channel in use and both VFOs; the channel count, -1: error
 int codeplug_set_all_power(uint8_t power);
 
+// A band of the radio, in 10 Hz: the receive and transmit bands of the hardware, and the receive only ones the
+// "Extended RX" option opens (extended; never transmit)
+typedef struct {
+    uint32_t min;
+    uint32_t max;
+    bool tx;
+    bool extended;
+} codeplug_band_t;
+
+// The bands in use now (the extended ones only with the option on), in ascending frequency
+int codeplug_band_count(void);
+const codeplug_band_t *codeplug_band(int index);
+
 // The frequency (10 Hz) is in one of the bands of the radio (RADIO_HARDWARE_FREQUENCY_BANDS of the main firmware)
 bool codeplug_frequency_is_valid(uint32_t frequency);
 
 // ... and the radio may transmit there (not in the receive only aviation band, 108 - 137 MHz)
 bool codeplug_frequency_can_transmit(uint32_t frequency);
+
+// The frequency is in an extended band, whether the option is on or not (a stored channel or VFO is not lost when it
+// is turned off)
+bool codeplug_frequency_is_extended(uint32_t frequency);
+
+// The mode may be used on the frequency: the extended bands are analog only (FM, AM, USB, LSB)
+bool codeplug_frequency_supports_mode(uint32_t frequency, uint8_t mode);
+
+// codeplug_mode_step() skipping the modes the frequency does not take
+uint8_t codeplug_mode_step_for_frequency(uint32_t frequency, uint8_t mode, int direction);
 
 #endif

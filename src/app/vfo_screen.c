@@ -73,7 +73,7 @@
 #include "channel_screen.h"
 #include "lockouts.h"
 #include "channel_details.h"
-#include "quick_menu.h"
+#include "channel_grid.h"
 #include "vfo_screen.h"
 #include "power.h"
 #include "lock_screen.h"
@@ -135,10 +135,6 @@ void vfo_screen_step_mode_changed(codeplug_channel_t *v, uint8_t old_mode)
         v->vfo_flag5 &= (uint8_t)~(0x0F << VFO_STEP_SHIFT); // the first step of the other list
     }
 }
-
-// The bands of the radio (codeplug_frequency_is_valid()), to go from the end of one to the next with the knob
-static const uint32_t band_edges[][2] = {
-    {10800000, 13699750}, {13700000, 18000000}, {20000000, 27997500}, {28000000, 52000000}};
 
 static codeplug_channel_t vfos[2];  // 2 x 64 bytes
 static codeplug_channel_t radio_ch; // the channel for the radio: the VFO with its TG (tx_target_apply())
@@ -253,6 +249,7 @@ static void compute_radio_channel(void)
 static const codeplug_channel_t *radio_channel(void)
 {
     compute_radio_channel();
+    lockouts_home_channel(&radio_ch);
     return &radio_ch;
 }
 
@@ -383,18 +380,23 @@ static void step_frequency(int steps, bool tx_frequency)
     } else {
         rx += increment;
         if (!codeplug_frequency_is_valid(rx)) {
-            int count = (int)(sizeof(band_edges) / sizeof(band_edges[0]));
-            int band = -1;
+            int count = codeplug_band_count();
+            const codeplug_band_t *band = NULL;
 
             for (int i = 0; i < count; i++) {
-                if ((increment > 0) ? ((band < 0) && (band_edges[i][0] > rx)) : (band_edges[i][1] < rx)) {
-                    band = i;
+                const codeplug_band_t *b = codeplug_band(i);
+
+                if ((increment > 0) ? (b->min > rx) : (b->max < rx)) {
+                    band = b;
+                    if (increment > 0) {
+                        break;
+                    }
                 }
             }
-            if (band < 0) {
+            if (!band) {
                 return;
             }
-            rx = band_edges[band][(increment > 0) ? 0 : 1];
+            rx = (increment > 0) ? band->min : band->max;
         }
     }
     v->rx_freq = rx;
@@ -413,6 +415,12 @@ static bool set_frequency(uint32_t frequency)
     if (editing_tx) {
         v->tx_freq = frequency;
     } else {
+        if (!codeplug_frequency_supports_mode(frequency, v->mode)) {
+            uint8_t old_mode = v->mode;
+
+            v->mode = CODEPLUG_MODE_FM; // the extended bands are analog only
+            vfo_screen_step_mode_changed(v, old_mode);
+        }
         v->rx_freq = frequency;
     }
     changed();
@@ -426,8 +434,8 @@ static bool handle_entry(const ui_event_t *ev)
     uint8_t sides = (UI_MODIFIER_SK1 | UI_MODIFIER_SK2);
 
     if (!digit_entry_active(&entry)) {
-        if ((ev->type != UI_EVENT_KEY_PRESS) || (digit <= 0) || (held & sides)) { // nothing under 100 MHz
-            return false;
+        if ((ev->type != UI_EVENT_KEY_PRESS) || (digit < 0) || (held & sides)) {
+            return false; // a digit starts it, 0 included (the extended bands are under 100 MHz)
         }
     } else if ((digit >= 0) && (held & sides)) {
         return true;
@@ -460,10 +468,12 @@ static void scan_range(uint32_t *low, uint32_t *high)
     }
     *low = rx;
     *high = rx;
-    for (unsigned i = 0; i < (sizeof(band_edges) / sizeof(band_edges[0])); i++) {
-        if ((rx >= band_edges[i][0]) && (rx <= band_edges[i][1])) {
-            *low = band_edges[i][0];
-            *high = band_edges[i][1];
+    for (int i = 0; i < codeplug_band_count(); i++) {
+        const codeplug_band_t *band = codeplug_band(i);
+
+        if ((rx >= band->min) && (rx <= band->max)) {
+            *low = band->min;
+            *high = band->max;
         }
     }
 }
@@ -567,7 +577,7 @@ static void toggle_mode(void)
 
     uint8_t old_mode = v->mode;
 
-    v->mode = codeplug_mode_step(v->mode, 1);
+    v->mode = codeplug_mode_step_for_frequency(v->rx_freq, v->mode, 1);
     vfo_screen_step_mode_changed(v, old_mode);
     ui_key_beep((v->mode == CODEPLUG_MODE_FM) ? SOUND_KEY_FIRST_ITEM : SOUND_KEY);
     changed();
@@ -806,16 +816,16 @@ static bool handle_key(const ui_event_t *ev)
             step_frequency(((ev->key == UI_KEY_UP) ? 1 : -1), editing_tx); // the one chosen (SK2 + up / down)
             return true;
         case UI_KEY_GREEN:
-            // held: the main menu; a press: the menu of the VFO (with SK2: its details)
+            // held: the VFO's grid; a press: the main menu (with SK2: the VFO's details)
             if ((ev->type == UI_EVENT_KEY_LONG) && green_down) {
                 green_down = false;
-                ui_push(&list_screen, (void *)&main_menu);
+                ui_push(&channel_grid_screen, NULL);
             } else if ((ev->type == UI_EVENT_KEY_RELEASE) && green_down) {
                 green_down = false;
                 if (ev->modifiers & UI_MODIFIER_SK2) {
                     ui_push(&channel_details_screen, NULL);
                 } else {
-                    quick_menu_open_vfo();
+                    ui_push(&list_screen, (void *)&main_menu);
                 }
             }
             return false;
@@ -910,7 +920,7 @@ static bool handle_event(const ui_event_t *ev)
                 return true;
             }
             if ((ev->what & UI_DATA_AUTOLOCK) && !lock_screen_is_keypad_locked()) {
-                lock_screen_lock(true, true); // the auto lock (keypad and PTT, as the main firmware)
+                lock_screen_auto_lock();
                 return false;
             }
             if ((ev->what & UI_DATA_DUAL_WATCH) && dual_watch_show()) {
@@ -982,7 +992,7 @@ static void draw_status_bar(const codeplug_channel_t *v)
 // The power of the bottom bar; "Rx only" when the VFO can't transmit (AM, SSB, the aviation band, a P25 control channel)
 static const char *power_text(const codeplug_channel_t *v)
 {
-    return (codeplug_mode_can_transmit(v->mode) && codeplug_frequency_can_transmit(v->tx_freq) &&
+    return (codeplug_mode_can_transmit(v->mode) && codeplug_frequency_can_transmit(v->tx_freq) && !codeplug_frequency_is_extended(v->rx_freq) &&
             !codeplug_channel_rx_only(v))
                ? bars_power_label(vfo_power(v))
                : text(TEXT_RX_ONLY);
@@ -1022,6 +1032,25 @@ void vfo_screen_draw_step_marks(int32_t x, int32_t y, const char *frequency, con
         for (int row = 0; row < rows; row++) {
             draw_fill_rect(middle - row, top + row, (2 * row) + 1, 1, (tx ? THEME_COLOUR_TX : THEME_COLOUR_RX));
         }
+    }
+}
+
+// A frequency (10 Hz units) in MHz without the zeros at its end, to the kHz: 280, 144.5, 438.125 (the scan's range)
+static void format_mhz_short(uint32_t frequency, char *out, size_t size)
+{
+    unsigned khz = (unsigned)((frequency % 100000) / 100);
+    int decimals = 3;
+
+    while ((decimals > 0) && (khz % 10 == 0)) {
+        khz /= 10;
+        decimals--;
+    }
+    unsigned long mhz = (unsigned long)(frequency / 100000);
+
+    if (decimals == 0) {
+        snprintf(out, size, "%lu", mhz);
+    } else {
+        snprintf(out, size, (decimals == 1) ? "%lu.%01u" : ((decimals == 2) ? "%lu.%02u" : "%lu.%03u"), mhz, khz);
     }
 }
 
@@ -1126,10 +1155,13 @@ static void draw(void)
         scan_card_t card;
         char title[32];
 
+        char low_text[12];
+        char high_text[12];
+
         scan_range(&low, &high);
-        snprintf(buffer, sizeof(buffer), "%lu.%03lu - %lu.%03lu", (unsigned long)(low / 100000),
-                 (unsigned long)((low % 100000) / 100), (unsigned long)(high / 100000),
-                 (unsigned long)((high % 100000) / 100));
+        format_mhz_short(low, low_text, sizeof(low_text)); // short: room for it beside the card's title (#528)
+        format_mhz_short(high, high_text, sizeof(high_text));
+        snprintf(buffer, sizeof(buffer), "%s - %s", low_text, high_text);
         scan_card_fill(&scan, &card, title, sizeof(title));
         card.right = buffer;
         scan_card_draw(TX_CARD_Y, FREQ_CARD_H, &card);
@@ -1138,37 +1170,37 @@ static void draw(void)
     }
 
     // A row of chips: the TG or contact transmitted to and the mode's code (DMR, P25, NXDN, M17, YSF, D-STAR); the tone
-    // and the squelch (FM, AM, SSB), or the monitor (#313) in its place
-    const font_t *chip_font = &font_roboto17;
-    int32_t cx = WIDGET_SAFE;
+    // and the squelch (FM, AM, SSB), or the monitor (#313) in its place. On a second line when they don't fit one
+    // (chip_row_draw(), #551): there is room for it above the S meter
+    char code[24];
+    chip_row_t chips = {0};
     bool pc = ((target.id >> 24) == TX_TARGET_PC_FLAG);
 
     if ((v->mode == CODEPLUG_MODE_DMR) || (v->mode == CODEPLUG_MODE_NXDN) || (v->mode == CODEPLUG_MODE_P25)) {
         if (target.id != 0) {
-            cx = chip_draw_icon(cx, TONE_Y, (pc ? ICONS_CONTACT : ICONS_TALKGROUP), target.name, chip_font,
-                                THEME_COLOUR_ACCENT, true);
+            chip_row_add(&chips, (pc ? ICONS_CONTACT : ICONS_TALKGROUP), target.name, THEME_COLOUR_ACCENT, true);
         }
         if (v->mode == CODEPLUG_MODE_NXDN) {
-            snprintf(buffer, sizeof(buffer), "RAN %u", (unsigned)codeplug_nxdn_ran(v));
-            (void)chip_draw(cx, TONE_Y, buffer, chip_font, THEME_COLOUR_TEXT_DIM, false);
+            snprintf(code, sizeof(code), "RAN %u", (unsigned)codeplug_nxdn_ran(v));
+            chip_row_add(&chips, ICONS_COUNT, code, THEME_COLOUR_TEXT_DIM, false);
         } else if (v->mode == CODEPLUG_MODE_P25) {
             char nac[12];
 
-            codeplug_text_nac(codeplug_p25_nac(v), nac, sizeof(nac));
+            codeplug_text_nac(p25_radio_shown_nac(codeplug_p25_nac(v)), nac, sizeof(nac));
             // "CC": trunk following, the control channel heard (p25_radio_control_heard()); "HOLD": a talk group held
-            snprintf(buffer, sizeof(buffer), "%s%s",
+            snprintf(code, sizeof(code), "%s%s",
                      (p25_radio_held_group() != 0) ? "HOLD  " : (p25_radio_control_heard() ? "CC  " : ""), nac);
-            (void)chip_draw(cx, TONE_Y, buffer, chip_font, THEME_COLOUR_TEXT_DIM, false);
+            chip_row_add(&chips, ICONS_COUNT, code, THEME_COLOUR_TEXT_DIM, false);
         }
     } else if ((v->mode == CODEPLUG_MODE_M17) || (v->mode == CODEPLUG_MODE_YSF) || (v->mode == CODEPLUG_MODE_DSTAR)) {
         // to ALL (m17_radio.h, ysf_radio.h, dstar_radio.h), the CAN or the DG-ID beside
-        cx = chip_draw_icon(cx, TONE_Y, ICONS_TALKGROUP, text(TEXT_ALL), chip_font, THEME_COLOUR_ACCENT, true);
+        chip_row_add(&chips, ICONS_TALKGROUP, text(TEXT_ALL), THEME_COLOUR_ACCENT, true);
         if (v->mode == CODEPLUG_MODE_M17) {
-            snprintf(buffer, sizeof(buffer), "CAN %u", (unsigned)codeplug_m17_can(v));
-            (void)chip_draw(cx, TONE_Y, buffer, chip_font, THEME_COLOUR_TEXT_DIM, false);
+            snprintf(code, sizeof(code), "CAN %u", (unsigned)codeplug_m17_can(v));
+            chip_row_add(&chips, ICONS_COUNT, code, THEME_COLOUR_TEXT_DIM, false);
         } else if (v->mode == CODEPLUG_MODE_YSF) {
-            snprintf(buffer, sizeof(buffer), "DG-ID %u", (unsigned)codeplug_ysf_dgid(v));
-            (void)chip_draw(cx, TONE_Y, buffer, chip_font, THEME_COLOUR_TEXT_DIM, false);
+            snprintf(code, sizeof(code), "DG-ID %u", (unsigned)codeplug_ysf_dgid(v));
+            chip_row_add(&chips, ICONS_COUNT, code, THEME_COLOUR_TEXT_DIM, false);
         }
     } else {
         uint16_t tone = ((v->rx_tone != CODEPLUG_CSS_NONE) ? v->rx_tone : v->tx_tone);
@@ -1176,16 +1208,16 @@ static void draw(void)
 
         if (tone != CODEPLUG_CSS_NONE) {
             tones_format(tone, buffer, sizeof(buffer));
-            cx = chip_draw_icon(cx, TONE_Y, ICONS_TONE, buffer, chip_font, THEME_COLOUR_ACCENT, true);
+            chip_row_add(&chips, ICONS_TONE, buffer, THEME_COLOUR_ACCENT, true);
         }
         if (radio_monitoring_channel(v)) {
-            (void)chip_draw_icon(cx, TONE_Y, ICONS_SOUND, text(TEXT_KEY_MONITOR), chip_font, THEME_COLOUR_WARNING,
-                                 true);
+            chip_row_add(&chips, ICONS_SOUND, text(TEXT_KEY_MONITOR), THEME_COLOUR_WARNING, true);
         } else {
-            snprintf(buffer, sizeof(buffer), "%d%%", (sql - SQUELCH_MIN) * SQUELCH_PERCENT_STEP);
-            (void)chip_draw_icon(cx, TONE_Y, ICONS_SQUELCH, buffer, chip_font, THEME_COLOUR_TEXT_DIM, false);
+            snprintf(code, sizeof(code), "%d%%", (sql - SQUELCH_MIN) * SQUELCH_PERCENT_STEP);
+            chip_row_add(&chips, ICONS_SQUELCH, code, THEME_COLOUR_TEXT_DIM, false);
         }
     }
+    chip_row_draw(&chips, WIDGET_SAFE, TONE_Y, FB_WIDTH - (2 * WIDGET_SAFE), &font_roboto17);
 
     if (digit_entry_active(&entry)) {
         bars_draw_keys(text(TEXT_UI_OK), text(TEXT_UI_DELETE));
@@ -1207,7 +1239,7 @@ static void draw(void)
         bottom.right = ts_cc; // right aligned
     }
     if (v->mode == CODEPLUG_MODE_NXDN) {
-        bottom.item2 = "6.25K"; // NXDN48
+        bottom.item2 = codeplug_channel_nxdn96(v) ? "12.5K" : "6.25K"; // NXDN96, NXDN48
     }
     if (codeplug_mode_is_ssb(v->mode)) {
         bottom.item2 = "3K";

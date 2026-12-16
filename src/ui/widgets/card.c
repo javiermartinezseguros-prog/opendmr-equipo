@@ -273,8 +273,9 @@ static void draw_mark(int32_t x, int32_t y, int32_t w, bool up, uint16_t colour)
     }
 }
 
-#define SCAN_MARK  8 // the up / down marks' width
-#define SCAN_RIGHT (FB_WIDTH - WIDGET_SAFE - 8)
+#define SCAN_MARK      8 // the up / down marks' width
+#define SCAN_RIGHT     (FB_WIDTH - WIDGET_SAFE - 8)
+#define SCAN_RIGHT_GAP 8 // at least between the right text and what is left of it
 
 void scan_card_draw(int32_t y, int32_t h, const scan_card_t *card)
 {
@@ -284,30 +285,39 @@ void scan_card_draw(int32_t y, int32_t h, const scan_card_t *card)
     int32_t x = WIDGET_SAFE + CARD_EDGE + 8;
     bool two_lines = (h >= 40) && card->hint;
     int32_t title_y = two_lines ? (y + 4) : (y + ((h - title_font->line_height) / 2));
-    int32_t title_w;
+    int32_t hint_y = title_y + title_font->line_height + 1;
+    int32_t hint_x = x + (2 * SCAN_MARK) + 9;
+    int32_t title_end = x + font_text_width(title_font, card->title);
 
     if (!fb_window_rows(y, y + h)) {
         return;
     }
     card_draw(y, y + h, CARD_RADIUS, true, colour);
     font_draw_text(x, title_y, card->title, title_font, FONT_ALIGN_LEFT, colour);
-    title_w = font_text_width(title_font, card->title);
     if (card->arrow != 0) {
-        draw_mark(x + title_w + 6, title_y + ((title_font->line_height - SCAN_MARK) / 2), SCAN_MARK + 2,
+        draw_mark(title_end + 6, title_y + ((title_font->line_height - SCAN_MARK) / 2), SCAN_MARK + 2,
                   card->arrow > 0, colour);
+        title_end += 6 + SCAN_MARK + 2;
     }
+    // The right text (the VFO scan's range) beside the title; where a long title (other languages) leaves no room, at
+    // the hint's end; where neither has room, not shown: the title and the hint first (#528)
     if (card->right) {
-        draw_text(SCAN_RIGHT, title_y + (title_font->line_height - hint_font->line_height) - 1, card->right,
-                  hint_font, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_SECOND);
+        int32_t from = SCAN_RIGHT - font_text_width(hint_font, card->right) - SCAN_RIGHT_GAP;
+
+        if (title_end <= from) {
+            draw_text(SCAN_RIGHT, title_y + (title_font->line_height - hint_font->line_height) - 1, card->right,
+                      hint_font, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_SECOND);
+        } else if (two_lines && ((hint_x + font_text_width(hint_font, card->hint)) <= from)) {
+            draw_text(SCAN_RIGHT, hint_y, card->right, hint_font, FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_SECOND);
+        }
     }
     if (two_lines) {
-        int32_t hint_y = title_y + title_font->line_height + 1;
         int32_t mark_y = hint_y + ((hint_font->line_height - SCAN_MARK) / 2);
         uint16_t dim = theme_colour(THEME_COLOUR_TEXT_LABEL);
 
         draw_mark(x, mark_y, SCAN_MARK, true, dim);
         draw_mark(x + SCAN_MARK + 3, mark_y, SCAN_MARK, false, dim);
-        draw_text(x + (2 * SCAN_MARK) + 9, hint_y, card->hint, hint_font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
+        draw_text(hint_x, hint_y, card->hint, hint_font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
     }
     if (card->bar >= 0) {
         int32_t w = ((SCAN_RIGHT - x) * card->bar) / 1000;
@@ -364,13 +374,17 @@ int32_t chip_width(icons_id_t icon, const char *text, const font_t *font)
     return icon_width(icon) + font_text_width(font, text) + (2 * CHIP_PADDING);
 }
 
-int32_t chip_draw_icon(int32_t x, int32_t y, icons_id_t icon, const char *text, const font_t *font,
-                       theme_colour_t colour, bool strong)
+// A chip at most max_w wide: its text cut with "..." when it is wider
+static int32_t chip_paint(int32_t x, int32_t y, icons_id_t icon, const char *text, const font_t *font,
+                          theme_colour_t colour, bool strong, int32_t max_w)
 {
     theme_colour_t fg = strong ? colour : THEME_COLOUR_TEXT_LABEL;
     int32_t icon_w = icon_width(icon);
     int32_t w = chip_width(icon, text, font);
+    bool cut = (w > max_w);
+    int32_t text_y = y + ((WIDGET_CHIP_HEIGHT - font->line_height) / 2);
 
+    w = cut ? max_w : w;
     if (!fb_window_rows(y, y + WIDGET_CHIP_HEIGHT)) {
         return x + w + CHIP_GAP;
     }
@@ -378,14 +392,78 @@ int32_t chip_draw_icon(int32_t x, int32_t y, icons_id_t icon, const char *text, 
     if (icon != ICONS_COUNT) {
         icons_draw(x + CHIP_PADDING - 2, y + ((WIDGET_CHIP_HEIGHT - ICONS_SIZE) / 2), icon, fg);
     }
-    font_draw_text(x + CHIP_PADDING + icon_w, y + ((WIDGET_CHIP_HEIGHT - font->line_height) / 2), text, font,
-                   FONT_ALIGN_LEFT, theme_colour(fg));
+    if (cut) {
+        draw_text_fitted(x + CHIP_PADDING + icon_w, text_y, text, font, w - (2 * CHIP_PADDING) - icon_w, fg);
+    } else {
+        font_draw_text(x + CHIP_PADDING + icon_w, text_y, text, font, FONT_ALIGN_LEFT, theme_colour(fg));
+    }
     return x + w + CHIP_GAP;
+}
+
+int32_t chip_draw_icon(int32_t x, int32_t y, icons_id_t icon, const char *text, const font_t *font,
+                       theme_colour_t colour, bool strong)
+{
+    return chip_paint(x, y, icon, text, font, colour, strong, INT32_MAX);
 }
 
 int32_t chip_draw(int32_t x, int32_t y, const char *text, const font_t *font, theme_colour_t colour, bool strong)
 {
     return chip_draw_icon(x, y, ICONS_COUNT, text, font, colour, strong);
+}
+
+void chip_row_add(chip_row_t *row, icons_id_t icon, const char *text, theme_colour_t colour, bool strong)
+{
+    if ((row->count < CHIP_ROW_MAX) && (text != NULL)) {
+        row->chip[row->count++] = (chip_t){icon, text, colour, strong};
+    }
+}
+
+// Each chip's line (the width from x on): a chip goes to the next line when it doesn't fit after the one before;
+// returns the lines (0: no chip)
+static int place(const chip_row_t *row, const font_t *font, int32_t width, uint8_t *line)
+{
+    int lines = 0;
+    int32_t used = 0;
+
+    for (int i = 0; i < row->count; i++) {
+        int32_t w = chip_width(row->chip[i].icon, row->chip[i].text, font);
+
+        if ((lines == 0) || ((used > 0) && ((used + w) > width))) {
+            lines++;
+            used = 0;
+        }
+        line[i] = (uint8_t)(lines - 1);
+        used += w + CHIP_GAP;
+    }
+    return lines;
+}
+
+int chip_row_lines(const chip_row_t *row, const font_t *font, int32_t width)
+{
+    uint8_t line[CHIP_ROW_MAX];
+
+    return place(row, font, width, line);
+}
+
+void chip_row_draw(const chip_row_t *row, int32_t x, int32_t y, int32_t width, const font_t *font)
+{
+    uint8_t line[CHIP_ROW_MAX];
+    int32_t cx = x;
+
+    // its widths worked out only in the strips it may reach (a line per chip at most)
+    if ((row->count == 0) || !fb_window_rows(y, y + ((row->count - 1) * CHIP_ROW_PITCH) + WIDGET_CHIP_HEIGHT)) {
+        return;
+    }
+    (void)place(row, font, width, line);
+    for (int i = 0; i < row->count; i++) {
+        const chip_t *c = &row->chip[i];
+
+        if ((i > 0) && (line[i] != line[i - 1])) {
+            cx = x;
+        }
+        cx = chip_paint(cx, y + (line[i] * CHIP_ROW_PITCH), c->icon, c->text, font, c->colour, c->strong,
+                        (x + width) - cx);
+    }
 }
 
 void band_draw(int32_t y, int32_t h, uint16_t colour, bool lighter_top)

@@ -106,3 +106,131 @@ void tones_format(uint16_t tone, char *out, size_t size)
         snprintf(out, size, "%d.%dHz", tone / 10, tone % 10);
     }
 }
+
+// The 23 bit DCS word of a code, as the BK4819 sends it (DCS_CalculateGolay() of the UV-K5 firmware): the code and
+// its Golay parity.
+static uint32_t css_dcs_golay(uint32_t codeword)
+{
+    uint32_t word = codeword;
+
+    for (int i = 0; i < 12; i++) {
+        word <<= 1;
+        if (word & 0x1000) {
+            word ^= 0x08EA;
+        }
+    }
+    return codeword | ((word & 0x0FFE) << 11);
+}
+
+// The codes above hold the octal digits as hex (0x023); the Golay word carries the code itself (023 octal),
+// as the driver's dcs_code() (trx_fd68xx.c) converts it for transmit / receive. Feeding the hex-held value
+// (0x023 = 35, not 19) made a word that matches no code on the air -- every DCS read lacked its code.
+static uint32_t css_dcs_octal(uint16_t code)
+{
+    return (uint32_t)((((code >> 8) & 0x7) << 6) | (((code >> 4) & 0x7) << 3) | (code & 0x7));
+}
+
+static uint32_t css_dcs_target(uint16_t code, bool inverted)
+{
+    uint32_t target = css_dcs_golay(css_dcs_octal(code) + 0x800);
+
+    if (inverted) {
+        target ^= 0x7FFFFF;
+    }
+    return target;
+}
+
+// The chip may send the word rotated a few bits; the UV-K5 firmware turns it one bit at a time until it matches.
+static bool css_dcs_match(uint32_t word, uint16_t code, bool inverted)
+{
+    uint32_t target = css_dcs_target(code, inverted);
+    word &= 0x7FFFFF;
+    for (int i = 0; i < 23; i++) {
+        if (word == target) {
+            return true;
+        }
+        word = (word >> 1) | ((word & 1) << 22);
+    }
+    return false;
+}
+
+uint16_t tones_from_css_ctcss(uint16_t raw)
+{
+    // The register's 13 bits are in 0.1 Hz after this scale (the UV-K5 firmware: (raw * 4843) / 10000).
+    int hz10 = (int)(((uint32_t)(raw & 0x1FFF) * 4843) / 10000);
+    int best = -1;
+    int best_diff = 11; // within 1 Hz: the chip reads 67.3 for a 67.0 tone, 88.4 for 88.5
+
+    if (hz10 <= 0) {
+        return CODEPLUG_CSS_NONE;
+    }
+    for (int i = 0; i < CTCSS_COUNT; i++) {
+        int diff = hz10 - (int)ctcss_tones[i];
+
+        if (diff < 0) {
+            diff = -diff;
+        }
+        if (diff < best_diff) {
+            best = i;
+            best_diff = diff;
+        }
+    }
+    return (best >= 0) ? ctcss_tones[best] : CODEPLUG_CSS_NONE;
+}
+
+// The same word with its polarity known (the chip's own CDCSS flag): only that polarity's rotations are tried. An
+// inverted word is also a rotated normal word of another code (the Golay code is cyclic and the all-ones word is a
+// codeword), so the polarity is what tells the two apart -- without it D465I reads as D331N.
+uint16_t tones_from_css_dcs_polarity(uint32_t word, bool inverted)
+{
+    word &= 0x7FFFFF;
+    for (int i = 0; i < DCS_COUNT; i++) {
+        if (css_dcs_match(word, dcs_codes[i], inverted)) {
+            return (uint16_t)(TONES_DCS | (inverted ? TONES_DCS_INVERTED : 0) | dcs_codes[i]);
+        }
+    }
+    return CODEPLUG_CSS_NONE;
+}
+
+uint16_t tones_from_css_dcs(uint32_t word)
+{
+    word &= 0x7FFFFF;
+    // At the alignment the chip presents: an inverted word is also a rotated normal word of another code
+    // (the Golay code is cyclic and the complement of a word is one), so the inverted code at this alignment
+    // must be tried before the rotated normal ones, or an inverted code would always read as that other code.
+    for (int i = 0; i < DCS_COUNT; i++) {
+        if (word == css_dcs_target(dcs_codes[i], false)) {
+            return (uint16_t)(TONES_DCS | dcs_codes[i]);
+        }
+    }
+    for (int i = 0; i < DCS_COUNT; i++) {
+        if (word == css_dcs_target(dcs_codes[i], true)) {
+            return (uint16_t)(TONES_DCS | TONES_DCS_INVERTED | dcs_codes[i]);
+        }
+    }
+    for (int i = 0; i < DCS_COUNT; i++) {
+        if (css_dcs_match(word, dcs_codes[i], false)) {
+            return (uint16_t)(TONES_DCS | dcs_codes[i]);
+        }
+    }
+    for (int i = 0; i < DCS_COUNT; i++) {
+        if (css_dcs_match(word, dcs_codes[i], true)) {
+            return (uint16_t)(TONES_DCS | TONES_DCS_INVERTED | dcs_codes[i]);
+        }
+    }
+    return CODEPLUG_CSS_NONE;
+}
+
+// The other code of the same signal: every inverted DCS word is also a rotated normal word of another code (the Golay
+// code is cyclic and the all-ones word is a codeword), so D155I and D731N are the same 23 bit stream on the air. This
+// is the partner, for the screen to show below: the normal one for an inverted code and the inverted one otherwise.
+uint16_t tones_dcs_reverse(uint16_t tone)
+{
+    if (!(tone & TONES_DCS)) {
+        return CODEPLUG_CSS_NONE;
+    }
+    bool inverted = (tone & TONES_DCS_INVERTED) != 0;
+    uint32_t word = css_dcs_target((uint16_t)(tone & TONES_DCS_CODE), inverted);
+
+    return tones_from_css_dcs_polarity(word, !inverted);
+}

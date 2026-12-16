@@ -53,8 +53,9 @@
 #include "channel_screen.h"
 #include "tones.h"
 #include "menus.h"
-#include "quick_menu.h"
+#include "channel_actions.h"
 #include "channel_details.h"
+#include "channel_grid.h"
 #include "vfo_screen.h"
 #include "lockouts.h"
 #include "lock_screen.h"
@@ -285,7 +286,7 @@ static void compute_radio_channel(void)
         radio_ch.rx_freq = channel.tx_freq;
         radio_ch.tx_freq = channel.rx_freq;
         radio_ch.libre_dmr_flag1 |= FLAG1_FORCE_DMO;
-    } else if (quick_menu_talkaround()) {
+    } else if (channel_actions_talkaround()) {
         radio_ch.tx_freq = channel.rx_freq; // talkaround (quick menu): direct on the repeater's output
         radio_ch.libre_dmr_flag1 |= FLAG1_FORCE_DMO;
     }
@@ -296,7 +297,11 @@ static void compute_radio_channel(void)
 static const codeplug_channel_t *radio_channel(void)
 {
     compute_radio_channel();
-    return has_channel ? &radio_ch : NULL;
+
+    const codeplug_channel_t *shown = has_channel ? &radio_ch : NULL;
+
+    lockouts_home_channel(shown);
+    return shown;
 }
 
 void channel_screen_forget_changes(void)
@@ -709,7 +714,7 @@ static bool do_action(keymap_action_t action)
             }
             break;
         case KEYMAP_MODE: // FM, AM, USB, LSB, DMR
-            channel.mode = codeplug_mode_step(channel.mode, 1);
+            channel.mode = codeplug_mode_step_for_frequency(channel.rx_freq, channel.mode, 1);
             keep(TEMP_MODE);
             ui_key_beep((channel.mode == CODEPLUG_MODE_FM) ? SOUND_KEY_FIRST_ITEM : SOUND_KEY);
             break;
@@ -888,21 +893,21 @@ static bool handle_key(const ui_event_t *ev)
                 return true;
             }
             return false;
-        case UI_EVENT_KEY_LONG: // left key held: the main menu
+        case UI_EVENT_KEY_LONG: // left key held: the channel grid
             if ((ev->key == UI_KEY_GREEN) && green_down) {
                 green_down = false;
-                ui_push(&list_screen, (void *)&main_menu);
+                ui_push(&channel_grid_screen, NULL);
             } else if (ev->key == UI_KEY_RED) {
                 red_down = false;
             }
             return false;
-        case UI_EVENT_KEY_RELEASE: // left key: the menu of the channel (with SK2: its details), right key: the VFO
+        case UI_EVENT_KEY_RELEASE: // left key: the main menu (with SK2: the channel details), right key: the VFO
             if ((ev->key == UI_KEY_GREEN) && green_down) {
                 green_down = false;
                 if (ev->modifiers & UI_MODIFIER_SK2) {
                     ui_push(&channel_details_screen, NULL);
                 } else {
-                    quick_menu_open_channel();
+                    ui_push(&list_screen, (void *)&main_menu);
                 }
             } else if ((ev->key == UI_KEY_RED) && red_down) {
                 red_down = false;
@@ -984,7 +989,7 @@ static bool handle(const ui_event_t *ev)
                 return true; // a test's values (cli_ui.c): this channel's until it is loaded again, not written
             }
             if ((ev->what & UI_DATA_AUTOLOCK) && !lock_screen_is_keypad_locked()) {
-                lock_screen_lock(true, true); // the auto lock (keypad and PTT, as the main firmware)
+                lock_screen_auto_lock();
                 return false;
             }
             if ((ev->what & UI_DATA_DUAL_WATCH) && dual_watch_show()) {
@@ -1001,7 +1006,7 @@ static const char *power_text(void)
 {
     int power = (channel.libre_dmr_power != 0) ? (channel.libre_dmr_power - 1) : settings.tx_power_level;
 
-    return (codeplug_mode_can_transmit(channel.mode) && codeplug_frequency_can_transmit(channel.tx_freq) &&
+    return (codeplug_mode_can_transmit(channel.mode) && codeplug_frequency_can_transmit(channel.tx_freq) && !codeplug_frequency_is_extended(channel.rx_freq) &&
             !codeplug_channel_rx_only(&channel))
                ? bars_power_label((power < 10) ? power : 9)
                : text(TEXT_RX_ONLY); // AM, USB, LSB; the aviation band; Rx Only set; a P25 control channel
@@ -1127,7 +1132,7 @@ static void draw(void)
         // long, and the status bar has the GPS and scan icons too)
         char nac[12];
 
-        codeplug_text_nac(codeplug_p25_nac(&channel), nac, sizeof(nac));
+        codeplug_text_nac(p25_radio_shown_nac(codeplug_p25_nac(&channel)), nac, sizeof(nac));
         // "CC": trunk following, the control channel heard (p25_radio_control_heard()); "HOLD": a talk group held
         snprintf(cc_text, sizeof(cc_text), "%s%s",
                  (p25_radio_held_group() != 0) ? "HOLD  " : (p25_radio_control_heard() ? "CC  " : ""), nac);
@@ -1157,7 +1162,7 @@ static void draw(void)
             }
         }
         bottom.mode = "NXDN";
-        bottom.item2 = "6.25K";
+        bottom.item2 = codeplug_channel_nxdn96(&channel) ? "12.5K" : "6.25K"; // NXDN96, NXDN48
     } else if (channel.mode == CODEPLUG_MODE_M17) {
         // M17: to ALL (m17_radio.h), the CAN on its line
         snprintf(cc_text, sizeof(cc_text), "CAN %u", (unsigned)codeplug_m17_can(&channel));

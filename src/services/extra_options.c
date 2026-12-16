@@ -106,15 +106,62 @@ void extra_options_set_sat_elevation(uint8_t degrees)
     }
 }
 
+static const uint16_t P25_HANG_MS[EXTRA_OPTIONS_P25_HANGS] = {400, 1000, 2000, 3000, 5000, 10000};
+
+uint8_t extra_options_p25_hang(void)
+{
+    uint8_t stored = block.p25_hang; // step + 1
+
+    return ((stored == 0) || (stored > EXTRA_OPTIONS_P25_HANGS)) ? 0 : (uint8_t)(stored - 1);
+}
+
+void extra_options_set_p25_hang(uint8_t step)
+{
+    if ((step < EXTRA_OPTIONS_P25_HANGS) && ((step + 1) != block.p25_hang)) {
+        block.p25_hang = (uint8_t)(step + 1);
+        (void)flash_write(ADDRESS, (const uint8_t *)&block, sizeof(block));
+    }
+}
+
+uint32_t extra_options_p25_hang_ms(void)
+{
+    return P25_HANG_MS[extra_options_p25_hang()];
+}
+
 uint8_t extra_options_dtmf_sender_id(void)
 {
-    return (block.dtmf_sender_id <= 99) ? block.dtmf_sender_id : 0;
+    uint32_t id = (block.bits & EXTRA_OPTION_SENDER_ID_MASK) >> EXTRA_OPTION_SENDER_ID_SHIFT;
+
+    return (id <= 99) ? (uint8_t)id : 0;
 }
 
 void extra_options_set_dtmf_sender_id(uint8_t id)
 {
-    if ((id <= 99) && (id != block.dtmf_sender_id)) {
-        block.dtmf_sender_id = id;
+    uint32_t bits = (block.bits & ~EXTRA_OPTION_SENDER_ID_MASK) | ((uint32_t)id << EXTRA_OPTION_SENDER_ID_SHIFT);
+
+    if ((id <= 99) && (bits != block.bits)) {
+        block.bits = bits;
+        (void)flash_write(ADDRESS, (const uint8_t *)&block, sizeof(block));
+    }
+}
+
+uint8_t extra_options_font_size(void)
+{
+    uint8_t size = (uint8_t)((block.bits & EXTRA_OPTION_FONT_SIZE_MASK) >> 14);
+
+    return (size > EXTRA_OPTION_FONT_SIZE_LARGE) ? EXTRA_OPTION_FONT_SIZE_NORMAL : size;
+}
+
+void extra_options_set_font_size(uint8_t size)
+{
+    uint32_t bits;
+
+    if (size > EXTRA_OPTION_FONT_SIZE_LARGE) {
+        size = EXTRA_OPTION_FONT_SIZE_LARGE;
+    }
+    bits = (block.bits & ~EXTRA_OPTION_FONT_SIZE_MASK) | ((uint32_t)size << 14);
+    if (bits != block.bits) {
+        block.bits = bits;
         (void)flash_write(ADDRESS, (const uint8_t *)&block, sizeof(block));
     }
 }
