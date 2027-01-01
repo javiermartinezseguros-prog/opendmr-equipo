@@ -40,7 +40,12 @@ bool vocoder_sync(void);
 // The overlay RAM (ckcpu.ld): our AMBE vocoder (DMR) or the P25 receiver's IMBE decoder, one at a time. Loads the one
 // asked for (zeroing its variables) if the other one is there.
 // OVERLAY_APRS: no code, only the RAM (ckcpu.ld .aprs_rx) for the APRS receiver (aprs_radio.c)
-enum { OVERLAY_NONE, OVERLAY_AMBE, OVERLAY_P25, OVERLAY_M17, OVERLAY_APRS };
+// OVERLAY_YSF_VW: the P25 overlay's IMBE code for YSF VW calls, only the codec's variables cleared: the YSF receiver's
+// state (ckcpu.ld .ysf_rx, above them) kept
+// OVERLAY_IDENT: no code, only the RAM (ckcpu.ld .ident_rx) for the mode identification receiver (ident_radio.c)
+// OVERLAY_SSTV_TX: no code, only the RAM (ckcpu.ld .sstv_tx) for the SSTV sender (sstv_tx.c)
+enum { OVERLAY_NONE, OVERLAY_AMBE, OVERLAY_P25, OVERLAY_M17, OVERLAY_APRS, OVERLAY_YSF_VW, OVERLAY_IDENT,
+       OVERLAY_SSTV_TX };
 void overlay_use(int which);
 // The owner of the overlay RAM while a receiver or transmitter runs from it (P25, NXDN, M17: their code, state and
 // task stacks): until it releases it, no other overlay is loaded over it. The DMR engine may still call codecInit()
@@ -54,6 +59,9 @@ void vocoder_load(void);
 
 // One 9-byte AMBE frame -> 160 samples / 160 samples -> one frame (one frame of delay), the vocoder loaded
 void vocoderDecodeFrame(const uint8_t *in9, int16_t *pcm);
+// OWN: P25 Phase 2 ADP decrypt (privado/p2_radio.c, p25_adp.h): as above, XORing the 49 FEC decoded bits with
+// the key's and this call's MI's keystream at "offset" (p25_adp_xor()) first
+void vocoderDecodeFrameAdp(const uint8_t *in9, const uint8_t key[5], const uint8_t mi[9], int offset, int16_t *pcm);
 // D-STAR's AMBE 3600x2400: a voice frame's 9 bytes as on air -> 160 samples (the same decoder's state)
 void vocoderDecodeFrameDstar(const uint8_t *in9, int16_t *pcm);
 void vocoderEncodeFrame(const int16_t *pcm, uint8_t *out9);

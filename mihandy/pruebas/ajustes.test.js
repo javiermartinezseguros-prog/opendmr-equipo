@@ -37,3 +37,40 @@ test('frecuencias salteadas', () => {
   AJ.quitarSalto(cp, 0);
   assert.deepEqual(AJ.saltos(cp), [439]);
 });
+test('radio FM comercial: bloqueada se guarda, se relee, y por defecto está en false', () => {
+  const cp = conAjustes();
+  assert.equal(AJ.fmBloqueada(cp), false);
+  AJ.ponerFmBloqueada(cp, true);
+  assert.equal(AJ.fmBloqueada(cp), true);
+  AJ.ponerFmBloqueada(cp, false);
+  assert.equal(AJ.fmBloqueada(cp), false);
+});
+test('ubicación fija: sin cargar (0x7F000000) da null, como en una radio recién salida de fábrica', () => {
+  const cp = conAjustes();
+  cp.m.set([0, 0, 0, 0x7F], 0x604B + 4); cp.m.set([0, 0, 0, 0x7F], 0x604B + 8);
+  assert.equal(AJ.ubicacion(cp), null);
+});
+test('ubicación fija: se guarda y se relee igual, positiva y negativa', () => {
+  const cp = conAjustes();
+  AJ.ponerUbicacion(cp, -34.60368, -58.38157);  // Buenos Aires
+  const u = AJ.ubicacion(cp);
+  assert.ok(Math.abs(u.lat - -34.60368) < 0.00001);
+  assert.ok(Math.abs(u.lon - -58.38157) < 0.00001);
+  AJ.ponerUbicacion(cp, 51.5074, 0.1278);  // hemisferios opuestos, para probar el signo de los dos campos
+  const u2 = AJ.ubicacion(cp);
+  assert.ok(Math.abs(u2.lat - 51.5074) < 0.00001);
+  assert.ok(Math.abs(u2.lon - 0.1278) < 0.00001);
+});
+test('ubicación fija: vacío la borra (vuelve a "sin cargar")', () => {
+  const cp = conAjustes();
+  AJ.ponerUbicacion(cp, -34.6, -58.4);
+  assert.ok(AJ.ubicacion(cp));
+  AJ.ponerUbicacion(cp, '', '');
+  assert.equal(AJ.ubicacion(cp), null);
+});
+test('ubicación fija: rechaza fuera de rango y archivos sin ajustes', () => {
+  const cp = conAjustes();
+  assert.throws(() => AJ.ponerUbicacion(cp, 91, 0));
+  assert.throws(() => AJ.ponerUbicacion(cp, 0, 181));
+  assert.throws(() => AJ.ponerUbicacion({ m: new Uint8Array(0xAF000) }, 0, 0));
+});

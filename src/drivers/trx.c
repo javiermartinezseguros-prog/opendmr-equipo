@@ -36,6 +36,7 @@
 #include "hw.h"
 #include "trx_spi.h"
 #include "trx_driver.h"
+#include "codeplug.h"
 
 #define LOCK_CHECK_FREQUENCY 14500000 // 145 MHz (10 Hz units): in band on every DM-32
 #define LOCK_CHECK_MS        80
@@ -210,6 +211,13 @@ void trx_tune(uint32_t frequency)
     drv->tune(corrected(frequency));
 }
 
+void trx_tune_tx(uint32_t frequency)
+{
+    if (drv->tune_tx != NULL) {
+        drv->tune_tx(corrected(frequency));
+    }
+}
+
 void trx_receive(bool wide)
 {
     drv->idle();
@@ -261,6 +269,31 @@ void trx_dmr_burst_rx(uint32_t frequency)
 void trx_dmr_af(bool on)
 {
     drv->dmr_af(on);
+}
+
+// OWN: REG_BANDWIDTH 0x43, the mode word 0x2B (as the DMR settings), the values as data_rx's source (o25, MIT)
+void trx_data_af(bool on, bool wide)
+{
+    static uint16_t bandwidth;
+    static uint16_t mode;
+    static bool saved;
+
+    if (on) {
+        if (!saved) {
+            saved = true;
+            bandwidth = trx_spi_read(0x43);
+            mode = trx_spi_read(0x2B);
+        }
+        drv->dmr_af(true);
+        trx_spi_write(0x2B, 0x0700);
+        if (wide) {
+            trx_spi_write(0x43, (uint16_t)((bandwidth & ~0x7000u) | 0x7020u));
+        }
+    } else if (saved) {
+        saved = false;
+        trx_spi_write(0x43, bandwidth);
+        trx_spi_write(0x2B, mode);
+    }
 }
 
 /* Tones and data while transmitting */
@@ -403,4 +436,43 @@ bool trx_css_dcs_word(uint32_t *word)
     }
     *word = ((uint32_t)(high & 0x0FFF) << 12) | (trx_spi_read(0x6A) & 0x0FFF);
     return true;
+}
+
+bool trx_has_freq_count(void)
+{
+    return drv->freq_count != NULL;
+}
+
+void trx_freq_count(bool on)
+{
+    if (drv->freq_count != NULL) {
+        drv->freq_count(on);
+    }
+}
+
+bool trx_freq_count_read(uint32_t *frequency)
+{
+    return (drv->freq_count_read != NULL) && drv->freq_count_read(frequency);
+}
+
+void trx_css_scan(bool on)
+{
+    if (drv->css_scan != NULL) {
+        drv->css_scan(on);
+    }
+}
+
+uint16_t trx_css_scan_read(void)
+{
+    return (drv->css_scan_read != NULL) ? drv->css_scan_read() : CODEPLUG_CSS_NONE;
+}
+
+void trx_fsk_rx(const uint8_t sync[4], uint8_t length, bool on)
+{
+    drv->fsk_rx(sync, length, on);
+}
+
+bool trx_fsk_rx_poll(uint8_t *data, uint8_t length)
+{
+    return drv->fsk_rx_poll(data, length);
 }

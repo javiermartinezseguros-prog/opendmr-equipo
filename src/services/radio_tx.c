@@ -47,10 +47,13 @@
 #include "sound.h"
 #include "tones.h"
 #include "mdc1200.h"
+#include "mdc_rx.h"
 #include "codeplug.h"
+#include "fwdata.h"
 #include "dmr.h"
 #include "hotspot.h"
 #include "p25_radio.h"
+#include "p25_rxonly.h"
 #include "nxdn_radio.h"
 #include "m17_radio.h"
 #include "ysf_radio.h"
@@ -129,6 +132,7 @@ void transmit_on(void)
     aprs_rx_stop(); // its recording holds the modem's work mode, which the FM transmission changes
     dtmf_rx_stop(); // OWN: the DTMF position decoder shares the same afrx slot, for the same reason
     squelch_close();
+    mdc_rx_arm(false); // the FSK receiver off while sending (receive_on() arms it again)
     rx_beep_cancel();
     leds_red(true);
     trx_set_tx_tone(rs.channel.tx_tone);
@@ -146,9 +150,22 @@ void transmit_on(void)
     post_signal();
 }
 
+void transmit_retune(uint32_t frequency)
+{
+    uint32_t from = rs.channel.tx_freq;
+
+    if (!rs.is_transmitting || !is_fm() || (frequency == from) ||
+        ((frequency > from) ? (frequency - from) : (from - frequency)) > RADIO_TX_RETUNE_MAX) {
+        return;
+    }
+    trx_tune_tx(frequency);
+    rs.channel.tx_freq = frequency; // the PA's drive stays: the same band, 50 kHz at most
+}
+
 void transmit_off(void)
 {
     radio_ssb_test(NULL);
+    radio_fm_baseband(false);
     modem_pa_drive(0);
     gpio_output(PIN_PA_VHF, false);
     gpio_output(PIN_PA_UHF, false);
@@ -162,6 +179,8 @@ void transmit_off(void)
 /* SSB test (cable "ssb tone", ssb_tx.h): an FM transmission goes on as SSB. The FD6818 modulated by the baseband
    (0x50 as for DMR, the mic switched to the baseband), no CTCSS, the baseband's FM path from its TX RAM; NULL: back
    to FM as it was (transmit_off() does it too). From the cable task: a test, the radio task idles while FM is sent */
+
+static bool fm_baseband; // radio_fm_baseband()
 
 bool radio_ssb_test(const struct ssb_tx_test *test)
 {
@@ -179,7 +198,7 @@ bool radio_ssb_test(const struct ssb_tx_test *test)
         }
         return true;
     }
-    if (!rs.is_transmitting || ssb_tx_running() || !trx_locked()) {
+    if (!rs.is_transmitting || ssb_tx_running() || fm_baseband || !trx_locked()) {
         return false;
     }
     ssb_tx_test_t run = *test;
@@ -189,6 +208,33 @@ bool radio_ssb_test(const struct ssb_tx_test *test)
     gpio_output(PIN_MIC_MUT, false);
     modem_fm_ram_transmit(true);
     return ssb_tx_start(&run);
+}
+
+/* FM from the baseband's TX RAM (SSTV, sstv_tx.c): the FD6818 modulated by the baseband instead of the mic, the
+   channel's CTCSS / DCS kept, the power as it is; false: not transmitting FM (or the SSB test runs). From the sender's
+   task while the radio task idles (FM sent); off: back to the mic (transmit_off() does it too) */
+
+bool radio_fm_baseband(bool on)
+{
+    if (!on) {
+        if (fm_baseband) {
+            modem_fm_ram_transmit(false);
+            trx_tx_baseband(false);
+            gpio_output(PIN_MIC_MUT, true);
+            fm_baseband = false;
+        }
+        return true;
+    }
+    if (!rs.is_transmitting || !is_fm() || ssb_tx_running()) {
+        return false;
+    }
+    if (!fm_baseband) {
+        trx_tx_baseband(true);
+        gpio_output(PIN_MIC_MUT, false);
+        modem_fm_ram_transmit(true);
+        fm_baseband = true;
+    }
+    return true;
 }
 
 /* The FM transmit tones (sound.h): on the air while transmitting, the radio task waits for them; on our speaker by the
@@ -563,12 +609,23 @@ radio_tx_check_t tx_check(const codeplug_channel_t *c, bool valid)
     if (!codeplug_mode_can_transmit(c->mode)) {
         return RADIO_TX_RX_MODE;
     }
+    if (!fwdata_ok() && (c->mode != CODEPLUG_MODE_FM) && !codeplug_mode_is_ssb(c->mode)) {
+        return RADIO_TX_NO_FWDATA;
+    }
     // OWN: listening on an extended (receive only) band: no transmission, whatever the transmit frequency
     if (codeplug_frequency_is_extended(c->rx_freq) || !codeplug_frequency_can_transmit(c->tx_freq) ||
         !in_band_limits(c->tx_freq)) {
         return RADIO_TX_OUT_OF_BAND;
     }
-    if ((c->mode == CODEPLUG_MODE_M17) || (c->mode == CODEPLUG_MODE_YSF) || (c->mode == CODEPLUG_MODE_DSTAR)) {
+    // OWN: M17 y D-STAR quitados (modos_quitados.c): un canal viejo en esos modos no transmite
+    if ((c->mode == CODEPLUG_MODE_M17) || (c->mode == CODEPLUG_MODE_DSTAR)) {
+        return RADIO_TX_OUT_OF_BAND;
+    }
+    // OWN: P25, the talk group the PTT would transmit to is one the user marked receive only (p25_rxonly.h)
+    if ((c->mode == CODEPLUG_MODE_P25) && p25_rxonly_has(false, p25_radio_tx_target())) {
+        return RADIO_TX_P25_RXONLY;
+    }
+    if (c->mode == CODEPLUG_MODE_YSF) {
         char name[9];
 
         codeplug_get_radio_name(name);

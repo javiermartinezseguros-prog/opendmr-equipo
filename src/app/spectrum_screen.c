@@ -27,12 +27,15 @@
 #include "list_screen.h"
 #include "radio.h"
 #include "spectrum_screen.h"
+#include "waterfall.h"
 
-#define BINS       110
+#define BINS       WATERFALL_BINS
 #define BIN_W      2   // pixels per bin: 220 wide
 #define PLOT_X     10
 #define PLOT_Y     66
-#define PLOT_H     138
+#define PLOT_H     70
+#define FALL_Y     147  // the waterfall: a row a sweep, the newest on top
+#define FALL_ROW_H 4
 #define DBM_TOP    (-50)
 #define DBM_BOTTOM (-130)
 #define SETTLE_MS  60
@@ -79,6 +82,7 @@ static void restart(void)
     memset(level, 0, sizeof(level));
     bin = 0;
     sweeps = 0;
+    waterfall_clear();
     aim(bin);
 }
 
@@ -116,6 +120,7 @@ static bool handle(const ui_event_t *ev)
         if (bin >= BINS) {
             bin = 0;
             sweeps++;
+            waterfall_push(level);
         }
         aim(bin);
         ui_timer_start(SETTLE_MS);
@@ -170,6 +175,29 @@ static int y_of_dbm(int dbm)
     return PLOT_Y + (((DBM_TOP - clamped) * PLOT_H) / (DBM_TOP - DBM_BOTTOM));
 }
 
+// The last sweeps (waterfall.c): runs of one level filled at once; the noise is left as the card
+static void draw_waterfall(void)
+{
+    static const theme_colour_t colours[WATERFALL_LEVELS] = {
+        THEME_COLOUR_TEXT_DIM, THEME_COLOUR_TEXT_DIM, THEME_COLOUR_RX, THEME_COLOUR_WARNING, THEME_COLOUR_ACCENT};
+
+    for (int row = 0; row < WATERFALL_ROWS; row++) {
+        int start = 0;
+
+        for (int i = 1; i <= BINS; i++) {
+            if ((i == BINS) || (waterfall_level(row, i) != waterfall_level(row, start))) {
+                uint8_t value = waterfall_level(row, start);
+
+                if (value != 0) {
+                    draw_fill_rect(PLOT_X + (start * BIN_W), FALL_Y + (row * FALL_ROW_H), (i - start) * BIN_W,
+                                   FALL_ROW_H, colours[value]);
+                }
+                start = i;
+            }
+        }
+    }
+}
+
 static void draw(void)
 {
     static const int16_t grid[] = {-70, -90, -110};
@@ -188,7 +216,8 @@ static void draw(void)
 
     // the plot: the level lines, where the marker is, the bars, the marker's one in the accent colour; bins not
     // measured yet stay empty
-    card_draw(62, 212, CARD_RADIUS, false, 0);
+    card_draw(62, 141, CARD_RADIUS, false, 0);
+    card_draw(144, 213, CARD_RADIUS, false, 0);
     for (i = 0; i < 3; i++) {
         int y = y_of_dbm(grid[i]);
 
@@ -215,7 +244,9 @@ static void draw(void)
         }
     }
     // The sweep position
-    draw_fill_rect(PLOT_X + (bin * BIN_W), PLOT_Y + PLOT_H + 2, BIN_W, 3, THEME_COLOUR_WARNING);
+    draw_fill_rect(PLOT_X + (bin * BIN_W), PLOT_Y + PLOT_H + 1, BIN_W, 2, THEME_COLOUR_WARNING);
+    draw_waterfall();
+    draw_fill_rect(marker_x, FALL_Y - 2, BIN_W, 2, THEME_COLOUR_ACCENT); // where the marker is, on the waterfall
 
     // The marker's frequency and level
     frequency = bin_frequency(marker);

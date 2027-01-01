@@ -54,6 +54,8 @@
 #include "radio.h"
 #include "dtmf_position.h" // OWN
 #include "extra_options.h" // OWN
+#include "channel_name_entry.h" // OWN
+#include "ident_screen.h"
 
 // Bits of settings.bitfield_options (the main firmware's BIT_x)
 #define BIT_DUAL_WATCH    (1UL << 10) // BIT_DUAL_WATCH
@@ -89,6 +91,7 @@ enum {
     A_ADD_TO_ZONE, // append this channel to a zone (channels, not a VFO)
     A_DETAILS,     // the channel details screen: every item of the channel or VFO
     A_SEND_POSITION, // OWN: our GPS position by DTMF (dtmf_position.c), FM only
+    A_IDENTIFY,    // the VFO's digital mode identified (ident_screen.c, #573)
     A_END
 };
 
@@ -100,7 +103,7 @@ static const uint8_t channel_items[] = {A_DUAL_WATCH,   A_FILTER,       A_DMR_FI
                                         A_DETAILS};
 static const uint8_t vfo_items[] = {A_DUAL_WATCH, A_FILTER,    A_DMR_FILTER, A_CC_SCAN,   A_TS_FILTER,
                                     A_LOCKOUT,    A_VFO_AB,    A_TONE_SCAN,  A_SCAN_LOW,  A_SCAN_HIGH,
-                                    A_SWAP,       A_RX_TO_TX,  A_TX_TO_RX,   A_VFO_TO_NEW,
+                                    A_SWAP,       A_RX_TO_TX,  A_TX_TO_RX,   A_IDENTIFY,  A_VFO_TO_NEW,
                                     A_SEND_POSITION, A_DETAILS};
 
 static const char *const dmr_filter_names[DMR_FILTERS] = {NULL, "TG", "Ct", "TGL"};
@@ -288,8 +291,9 @@ static void vfo_to_channel(int number_ref)
     codeplug_write_channel(number_ref, &channel);
 }
 
-// The VFO in use as a new channel "New channel N" (validateNewChannel()), then the channel screen. The new channel
-// is in "all channels"; when a real zone is selected it is appended to it too, so it is reachable from there.
+// The VFO in use as a new channel, suggested as "New channel N" (validateNewChannel()) but asked by name first
+// (channel_name_entry.c, OWN), then the channel screen. The new channel is in "all channels"; when a real zone is
+// selected it is appended to it too, so it is reachable from there.
 static void vfo_to_new_channel(void)
 {
     char name[CODEPLUG_NAME_LENGTH + 8];
@@ -303,17 +307,7 @@ static void vfo_to_new_channel(void)
     snprintf(name, sizeof(name), "%s %d", text(TEXT_NEW_CHANNEL), number);
     memset(channel.name, 0xFF, CODEPLUG_NAME_LENGTH);
     memcpy(channel.name, name, MIN(strlen(name), (size_t)CODEPLUG_NAME_LENGTH));
-    number = codeplug_write_new_channel(&channel);
-    if (number > 0) {
-        if (!in_all_channels()) {
-            if (codeplug_add_channel_to_zone(settings.current_zone, number)) {
-                channel_screen_zone_changed();
-            } else {
-                ui_key_beep(SOUND_ERROR);
-            }
-        }
-        vfo_screen_leave();
-    }
+    channel_name_entry_open(&channel, in_all_channels() ? -1 : settings.current_zone);
 }
 
 bool channel_actions_is_action(int item)
@@ -371,6 +365,9 @@ bool channel_actions_run(int item, bool confirmed)
         case A_SEND_POSITION: // OWN
             ui_key_beep(dtmf_position_send(extra_options_dtmf_sender_id()) ? SOUND_ACK : SOUND_ERROR);
             break;
+        case A_IDENTIFY:
+            ident_screen_open();
+            break;
         case A_ADD_TO_ZONE:
             if (number_ref > 0) {
                 zone_list_add_to(number_ref);
@@ -410,6 +407,7 @@ void channel_actions_format(int item, char *label, size_t label_size, char *valu
         {A_VFO_TO_CHANNEL, TEXT_VFOTOCHANNEL}, {A_VFO_TO_NEW, TEXT_VFOTONEWCHANNEL},
         {A_ADD_TO_ZONE, TEXT_TILE_ADD_TO_ZONE},     {A_DETAILS, TEXT_TILE_DETAILS},
         {A_SEND_POSITION, TEXT_DTMF_POSITION_SEND}, // OWN
+        {A_IDENTIFY, TEXT_IDENTIFY},
     };
     const char *shown = "";
 
@@ -564,4 +562,9 @@ void channel_actions_preview(int item, int steps, char *value, size_t value_size
 void channel_actions_close(void)
 {
     settings_save_if_changed();
+}
+
+int channel_actions_vfo_to_new_item(void)
+{
+    return A_VFO_TO_NEW;
 }

@@ -67,6 +67,9 @@ typedef struct {
     aprs_demod_cb cb;
     void *ctx;
     uint32_t frames, crc_errors; // counters
+    uint32_t flag_runs;  // flags right after a flag (a preamble), all slicers counted
+    uint32_t ax25_ok;    // ax25_decode() successes
+    uint32_t ax25_bad;   // ax25_decode() failures
 } aprs_demod;
 
 void aprs_demod_init(aprs_demod *d, aprs_demod_cb cb, void *ctx);

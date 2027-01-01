@@ -4,8 +4,19 @@
   'use strict';
   const REGIONES = [[0x0000, 0xB000], [0x20000, 0x30000], [0x30000, 0x39000], [0x9B000, 0xAF000]];
   const BLOQUE = 1024, TAM = 0xAF000, CAB = 'OPENDMR-CPS 1\n';
+  // La propia radio protege estos bloques (cable_link.c handle_write(), CPS_WRITE_SECTOR): al grabar un sector que
+  // los toca, los vuelve a poner como estaban en el flash antes de escribir, bytes que el CPS haya mandado o no.
+  // Nunca se pueden cambiar por el cable: solo desde el menú de la radio. Evita intentarlo (y el backup/reintento
+  // en vano): se sacan de lo que se manda a grabar, y se avisa qué quedó afuera.
+  const PROTEGIDO = [
+    [0x6100, 0x6118, 'el PIN de bloqueo'],
+    [0x6140, 0x6150, 'Gateway de APRS, modo de envío, tema y otras opciones (Opciones de la radio)'],
+    [0x6150, 0x6160, 'la calibración de frecuencia de esta radio'],
+    [0x6160, 0x7000, 'las rutas de APRS por canal y el menú de satélites'],
+  ];
   const TOTAL = REGIONES.reduce((s, [a, b]) => s + b - a, 0);
   const pedido = (dir, largo) => Uint8Array.of(0x52, 1, (dir >>> 24) & 255, (dir >>> 16) & 255, (dir >>> 8) & 255, dir & 255, (largo >> 8) & 255, largo & 255);
+  const pausa = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // canal: { escribir(bytes), leer(n) -> Uint8Array de n bytes, o error }.  Devuelve los bytes de un .opendmr
   async function leer(canal, avance = () => {}, seguir = () => true) {
@@ -33,14 +44,27 @@
     if (r[0] !== bytes[0] || r[1] !== bytes[1]) throw new Error('La radio rechazó la escritura.');
   }
 
-  // original: el archivo tal como se leyó; nuevo: el editado. Devuelve cuántos bytes cambió en la radio.
-  async function escribir(canal, original, nuevo, respaldo, avance = () => {}) {
-    const C = CAB.length, cambios = [];
-    for (let d = 0; d < TAM; d++) if (original[C + d] !== nuevo[C + d]) cambios.push(d);
-    if (!cambios.length) return 0;
-    if (!cambios.every((d) => REGIONES.some(([a, b]) => d >= a && d < b))) throw new Error('Hay cambios fuera de la zona que se puede escribir.');
-    await canal.escribir(Uint8Array.of(0x43, 6, 2));  // que la radio guarde sus ajustes antes de leerla
+  // la radio tiene ajustes que solo pasan al flash cuando se lo pide (si no, una lectura puede verlos
+  // viejos todavía). Pedirlo antes de CUALQUIER lectura que se vaya a usar como base de una escritura.
+  async function guardarAjustes(canal) {
+    await canal.escribir(Uint8Array.of(0x43, 6, 2));
     await canal.leer(1);
+  }
+
+  // original: el archivo tal como se leyó; nuevo: el editado. Devuelve { escritos, omitidos }: omitidos, los
+  // nombres (sin repetir) de lo que no se pudo mandar porque la radio lo protege (ver PROTEGIDO).
+  async function escribir(canal, original, nuevo, respaldo, avance = () => {}) {
+    const C = CAB.length, todos = [], omitidos = new Set();
+    for (let d = 0; d < TAM; d++) if (original[C + d] !== nuevo[C + d]) todos.push(d);
+    const proteccion = (d) => PROTEGIDO.find(([a, b]) => d >= a && d < b);
+    const cambios = todos.filter((d) => {
+      const p = proteccion(d);
+      if (p) omitidos.add(p[2]);
+      return !p;
+    });
+    if (!cambios.length) return { escritos: 0, omitidos: [...omitidos], real: original };
+    if (!cambios.every((d) => REGIONES.some(([a, b]) => d >= a && d < b))) throw new Error('Hay cambios fuera de la zona que se puede escribir.');
+    await guardarAjustes(canal);  // que la radio guarde sus ajustes antes de leerla
     const actual = await leer(canal, (f) => avance(f * 0.7));
     if (cambios.some((d) => actual[C + d] !== original[C + d])) throw new Error('La radio cambió desde que la leíste. Volvé a leerla y repetí el cambio. No se escribió nada.');
     respaldo(actual);
@@ -58,18 +82,28 @@
         await esperar(canal, [0x58, 2, (d >>> 24) & 255, (d >>> 16) & 255, (d >>> 8) & 255, d & 255, n >> 8, n & 255, ...nuevo.subarray(C + d, C + d + n)]);
       }
       await esperar(canal, [0x58, 3]);
+      await pausa(120);  // grabar un sector en el flash le lleva un rato; el aviso puede llegar antes de que termine
       avance(0.7 + (0.2 * ++hecho) / sectores.length);
     }
+    const hex = (a) => (a ? [...a].map((x) => x.toString(16).padStart(2, '0')).join(' ') : '(no contestó)');
     for (const [d, n] of tramos) {
-      await canal.escribir(pedido(d, n));
-      const cab = await canal.leer(3);
-      const leido = cab[0] === 0x52 && ((cab[1] << 8) | cab[2]) === n ? await canal.leer(n) : null;
-      if (!leido || leido.some((x, i) => x !== nuevo[C + d + i])) throw new Error('La verificación no coincide. No apagues la radio y guardá la copia que se descargó.');
+      let leido = null, ultimo = null;
+      for (let intento = 0; intento < 2 && !leido; intento++) {
+        if (intento) await pausa(200);  // un solo reintento: si fue solo el flash terminando, ahora ya está
+        await canal.escribir(pedido(d, n));
+        const cab = await canal.leer(3);
+        const l = cab[0] === 0x52 && ((cab[1] << 8) | cab[2]) === n ? await canal.leer(n) : null;
+        ultimo = l;
+        if (l && !l.some((x, i) => x !== nuevo[C + d + i])) leido = l;
+      }
+      if (!leido) throw new Error(`La verificación no coincide en 0x${d.toString(16)} (${n} byte(s)). Se esperaba: ${hex(nuevo.subarray(C + d, C + d + n))} — se leyó: ${hex(ultimo)}. No apagues la radio y guardá la copia que se descargó.`);
     }
     avance(1);
     await canal.escribir(Uint8Array.of(0x43, 6, 1));  // reinicia para tomar los cambios
     await canal.leer(1).catch(() => {});
-    return cambios.length;
+    const real = original.slice();  // lo que de verdad quedó en la radio: nuevo, menos lo protegido (sigue como original)
+    for (const d of cambios) real[C + d] = nuevo[C + d];
+    return { escritos: cambios.length, omitidos: [...omitidos], real };
   }
 
   // Registros de fallas del firmware (debug_log.h): 80 sectores; cada uno "ODLG", número, tipo. Solo pedidos 'R', área 11
@@ -299,6 +333,6 @@
     };
   }
 
-  const Radio = { leer, escribir, leerMapas, escribirMapas, leerIdiomas, ponerIdioma, quitarIdioma, hayBaseNueva, escribirDatos, escribirMundial, quitarMundial, registros, abrirPuerto, TOTAL };
+  const Radio = { leer, escribir, guardarAjustes, leerMapas, escribirMapas, leerIdiomas, ponerIdioma, quitarIdioma, hayBaseNueva, escribirDatos, escribirMundial, quitarMundial, registros, abrirPuerto, TOTAL };
   if (typeof module !== 'undefined') module.exports = Radio; else raiz.Radio = Radio;
 })(this);

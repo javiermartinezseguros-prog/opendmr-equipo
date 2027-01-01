@@ -52,6 +52,23 @@
 #define CUSTOM_DATA_TYPE_LANGUAGE        0x44540008 // language.c: the language code
 #define CUSTOM_DATA_TYPE_P25_LOCKOUTS    0x44540009 // p25_lockouts.c: the talk groups locked out for good
 #define CUSTOM_DATA_TYPE_DSTAR           0x4454000A // dstar_radio.c: the D-STAR settings (dstar_radio.h)
+                                                    // 0x4454000B, 0x4454000C: taken by test builds (#139, not merged,
+                                                    // but still on some radios); upstream itself goes on to 0x4454000D+
+#define CUSTOM_DATA_TYPE_ZONE_HIDE_FREQ  0x44540080 // OWN, not upstream's: codeplug.h codeplug_zone_hide_freq(),
+                                                    // CODEPLUG_ZONES_MAX bytes, one a zone slot (codeplug_zone_t.index),
+                                                    // the CPS's only. Picked well past upstream's own numbers (up to
+                                                    // 0x44540010 as of #525/#592) so a later upstream merge never clashes
+#define CUSTOM_DATA_TYPE_P25_ADP_KEY     0x44540081 // OWN: p25_adp.c, the ADP (ALGID 0xAA) key, the CPS's only
+#define CUSTOM_DATA_TYPE_P25_UNIT_ID     0x44540082 // OWN: p25_unit_id.c, this radio's P25 unit ID (24 bits)
+#define CUSTOM_DATA_TYPE_P25_RX_ONLY     0x44540083 // OWN: p25_rxonly.c, the P25 TG/unit IDs kept receive only, for
+                                                    // good (saved like CUSTOM_DATA_TYPE_P25_LOCKOUTS)
+#define CUSTOM_DATA_TYPE_P25_WACN        0x44540084 // OWN: p25_wacn.c, this radio's P25 WACN (20 bits); identity only,
+                                                    // never read by the receiver (p2_sys_update learns it on its own)
+#define CUSTOM_DATA_TYPE_FM_BROADCAST_BLOCKED 0x44540085 // OWN: fm_radio.c, one byte; the CPS's only, never the
+                                                    // radio's own: the FM broadcast receiver refuses to start while set
+#define CUSTOM_DATA_TYPE_DTMF_POSITION_AUTO 0x44540086 // OWN: dtmf_position.c, one byte: how it sends on its own,
+                                                    // DTMF_POSITION_AUTO_* (dtmf_position.h); the radio itself
+                                                    // changes this one, from Radio Options, not just the CPS
 #define CUSTOM_DATA_TYPE_MENU_PLACES     0x4D454E55 // list.c ("MENU")
 
 uint32_t custom_data_find(uint32_t type, uint32_t *length);                  // the data address in the window; 0: none

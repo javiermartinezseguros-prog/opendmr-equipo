@@ -31,9 +31,11 @@
  * (compressed), 10 (Mic-E), 14 (messages), 16 (status).
  */
 
+#include <stdio.h>
 #include <string.h>
 
 #include "aprs_parse.h"
+#include "ax25.h"
 
 #define ADDRESS 7
 
@@ -91,6 +93,100 @@ static void text_copy(char out[APRS_TEXT_MAX], const uint8_t *p, int n)
     }
     memcpy(out, p, (size_t)k);
     out[k] = 0;
+}
+
+// The information fields we send (RadioFoundry's aprs_fmt.c): a bounded writer, the addressee padded to 9
+
+typedef struct {
+    char *out;
+    size_t max;
+    size_t n;
+    bool full;
+} out_t;
+
+static void out_c(out_t *o, char c)
+{
+    if ((o->n + 1) >= o->max) {
+        o->full = true;
+        return;
+    }
+    o->out[o->n++] = c;
+}
+
+static void out_s(out_t *o, const char *s, size_t limit)
+{
+    if (s == NULL) {
+        return;
+    }
+    for (size_t i = 0; (i < limit) && (s[i] != '\0'); i++) {
+        out_c(o, s[i]);
+    }
+}
+
+static size_t out_finish(out_t *o)
+{
+    if (o->full || (o->max == 0)) {
+        return 0;
+    }
+    o->out[o->n] = '\0';
+    return o->n;
+}
+
+static void put_addressee(out_t *o, const char *a)
+{
+    size_t i = 0;
+
+    out_c(o, ':');
+    if (a != NULL) {
+        for (; (i < APRS_ADDRESSEE_LEN) && (a[i] != '\0'); i++) {
+            out_c(o, a[i]);
+        }
+    }
+    for (; i < APRS_ADDRESSEE_LEN; i++) {
+        out_c(o, ' ');
+    }
+    out_c(o, ':');
+}
+
+size_t aprs_build_status(const char *text, char *out, size_t max)
+{
+    out_t o = {out, max, 0, false};
+
+    out_c(&o, '>');
+    out_s(&o, text, 62);
+    return out_finish(&o);
+}
+
+size_t aprs_build_message(const char *addressee, const char *text, const char *msgno, char *out, size_t max)
+{
+    out_t o = {out, max, 0, false};
+
+    put_addressee(&o, addressee);
+    if (text != NULL) {
+        for (size_t i = 0; (i < APRS_MSG_TEXT_MAX) && (text[i] != '\0'); i++) {
+            char c = text[i];
+
+            out_c(&o, ((c == '|') || (c == '~') || (c == '{')) ? ' ' : c); // reserved in messages (ch. 14)
+        }
+    }
+    if ((msgno != NULL) && (msgno[0] != '\0')) {
+        out_c(&o, '{');
+        out_s(&o, msgno, APRS_MSGNO_MAX);
+    }
+    return out_finish(&o);
+}
+
+size_t aprs_build_ack(const char *addressee, const char *msgno, bool reject, char *out, size_t max)
+{
+    out_t o = {out, max, 0, false};
+
+    if ((addressee == NULL) || (msgno == NULL) || (msgno[0] == '\0')) {
+        return 0;
+    }
+    put_addressee(&o, addressee);
+    out_s(&o, (reject ? "rej" : "ack"), 3);
+    out_s(&o, msgno, APRS_MSGNO_MAX);
+    return out_finish(&o);
 }
 
 // "DDMM.hh" (lat, 2 degree digits) / "DDDMM.hh" (lon, 3): micro degrees; spaces (position ambiguity) as 0
@@ -273,11 +369,209 @@ static bool mic_e(aprs_packet_t *out, const uint8_t *dest, const uint8_t *p, int
     return true;
 }
 
+// A message's info field (p[0] is ':'), RadioFoundry's parse_message: addressee, ack / rej, the number after
+// the last '{'; the telemetry definitions (PARM. / UNIT. / EQNS. / BITS.) are telemetry, not messages for a person
+static void parse_message(aprs_packet_t *out, const uint8_t *p, int n)
+{
+    int al;
+    const uint8_t *t;
+    int tl;
+
+    out->type = APRS_T_OTHER;
+    if ((n < 11) || (p[10] != ':')) {
+        return;
+    }
+    al = APRS_ADDRESSEE_LEN;
+    while ((al > 0) && (p[al] == ' ')) {
+        al--;
+    }
+    if (al > (APRS_CALL_MAX - 1)) {
+        al = APRS_CALL_MAX - 1;
+    }
+    memcpy(out->addressee, p + 1, (size_t)al);
+    out->addressee[al] = '\0';
+    t = p + 11;
+    tl = n - 11;
+    if (starts(t, tl, "PARM.") || starts(t, tl, "UNIT.") || starts(t, tl, "EQNS.") || starts(t, tl, "BITS.")) {
+        out->type = APRS_T_TELEMETRY;
+        text_copy(out->text, t, tl);
+        return;
+    }
+    out->type = APRS_T_MESSAGE;
+    if ((tl >= 4) && ((memcmp(t, "ack", 3) == 0) || (memcmp(t, "rej", 3) == 0))) {
+        int k = 3;
+        int m = 0;
+
+        while ((k < tl) && (m < APRS_MSGNO_MAX) && (t[k] != '}') && (t[k] != ' ')) {
+            out->msgno[m++] = (char)t[k++];
+        }
+        out->msgno[m] = '\0';
+        if (m > 0) {
+            out->ack = (t[0] == 'a');
+            out->rej = (t[0] == 'r');
+            text_copy(out->text, t, tl);
+            return;
+        }
+    }
+    {
+        const uint8_t *brace = NULL;
+
+        for (int i = 0; i < tl; i++) {
+            if (t[i] == '{') {
+                brace = t + i;
+            }
+        }
+        if (brace != NULL) {
+            int m = 0;
+            const uint8_t *c = brace + 1;
+
+            while ((c < (t + tl)) && (m < APRS_MSGNO_MAX) && (*c != '}') && (*c != '\r') && (*c != '\n')) {
+                out->msgno[m++] = (char)*c++;
+            }
+            out->msgno[m] = '\0';
+            text_copy(out->text, t, (int)(brace - t));
+        } else {
+            text_copy(out->text, t, tl);
+        }
+    }
+}
+
+// The name (n octets at p) into out, trailing spaces removed
+static void name_copy(char out[APRS_NAME_MAX + 1], const uint8_t *p, int n)
+{
+    while ((n > 0) && (p[n - 1] == ' ')) {
+        n--;
+    }
+    if (n > APRS_NAME_MAX) {
+        n = APRS_NAME_MAX;
+    }
+    memcpy(out, p, (size_t)n);
+    out[n] = '\0';
+}
+
+// The info field p (n octets; dest is the frame's destination for Mic-E, or NULL for a third-party packet's inner
+// one): true for a kind kept. A third-party packet (one level, depth < 2) keeps its inner kind's fields (call,
+// position, addressee...) with type APRS_T_THIRD_PARTY
+static bool parse_info(aprs_packet_t *out, const uint8_t *dest, const uint8_t *p, int n, int depth)
+{
+    if (n <= 0) {
+        return false;
+    }
+    switch (p[0]) {
+        case '!': // a position, no time
+        case '=':
+            out->type = APRS_T_POSITION;
+            out->messaging = (p[0] == '=');
+            if (!position(out, p + 1, n - 1)) {
+                out->type = APRS_T_UNKNOWN;
+                return false;
+            }
+            return true;
+        case '/': // a position with its time (7 characters)
+        case '@':
+            out->type = APRS_T_POSITION;
+            out->messaging = (p[0] == '@');
+            if (!((n > 8) && position(out, p + 8, n - 8))) {
+                out->type = APRS_T_UNKNOWN;
+                return false;
+            }
+            return true;
+        case ';': // an object ";NAME     *092345z..." ('_' instead of '*': killed)
+            out->type = APRS_T_OBJECT;
+            if ((n < 18) || ((p[10] != '*') && (p[10] != '_'))) {
+                out->type = APRS_T_UNKNOWN;
+                return false;
+            }
+            name_copy(out->name, p + 1, APRS_NAME_MAX);
+            out->killed = (p[10] == '_');
+            if (!position(out, p + 18, n - 18)) {
+                out->type = APRS_T_UNKNOWN;
+                return false;
+            }
+            return true;
+        case ')': { // an item ")NAME!..." ('_' before the position: killed)
+            int k = 1;
+
+            out->type = APRS_T_ITEM;
+            while ((k < n) && (k <= (APRS_NAME_MAX + 1)) && (p[k] != '!') && (p[k] != '_')) {
+                k++;
+            }
+            if ((k < 4) || (k >= n) || (k > (APRS_NAME_MAX + 1)) || ((p[k] != '!') && (p[k] != '_'))) {
+                out->type = APRS_T_UNKNOWN;
+                return false;
+            }
+            name_copy(out->name, p + 1, k - 1);
+            out->killed = (p[k] == '_');
+            if (!position(out, p + k + 1, n - k - 1)) {
+                out->type = APRS_T_UNKNOWN;
+                return false;
+            }
+            return true;
+        }
+        case '`': // Mic-E
+        case '\'':
+        case 0x1C:
+        case 0x1D:
+            out->type = APRS_T_MICE;
+            if ((dest == NULL) || !mic_e(out, dest, p, n)) {
+                out->type = APRS_T_UNKNOWN;
+                return false;
+            }
+            return true;
+        case '>': // a status; maybe with its time first ("092345z")
+            out->type = APRS_T_STATUS;
+            if ((n >= 8) && is_digit(p[1]) && (p[7] == 'z')) {
+                text_copy(out->text, p + 8, n - 8);
+            } else {
+                text_copy(out->text, p + 1, n - 1);
+            }
+            return true;
+        case ':': // a message ":ADDRESSEE:text{id", its ack / rej, or a telemetry definition
+            parse_message(out, p, n);
+            return (out->type == APRS_T_MESSAGE) || (out->type == APRS_T_TELEMETRY);
+        case '}': { // third-party: "}SRC>DST,...:info" (one level kept, as RadioFoundry's third_party_in)
+            ax25_frame_t inner;
+            char src[16];
+            char call[APRS_CALL_MAX];
+            bool ok;
+
+            if ((depth >= 2) || !ax25_from_tnc2((const char *)p + 1, (size_t)(n - 1), &inner)) {
+                return false;
+            }
+            ax25_addr_format(&inner.src, false, src);
+            snprintf(call, sizeof(call), "%.*s", APRS_CALL_MAX - 1, src);
+            ok = parse_info(out, NULL, inner.info, (int)inner.info_len, depth + 1);
+            if (!ok) {
+                return false;
+            }
+            snprintf(out->call, sizeof(out->call), "%s", call);
+            out->type = APRS_T_THIRD_PARTY;
+            return true;
+        }
+        case '?':
+            out->type = APRS_T_QUERY;
+            text_copy(out->text, p + 1, n - 1);
+            return true;
+        case '_':
+            out->type = APRS_T_WEATHER;
+            text_copy(out->text, p, n);
+            return true;
+        case 'T':
+            out->type = APRS_T_TELEMETRY;
+            text_copy(out->text, p, n);
+            return true;
+        default:
+            out->type = APRS_T_OTHER;
+            return false;
+    }
+}
+
 bool aprs_parse(const uint8_t *frame, int length, aprs_packet_t *out)
 {
     int a = 0;
 
     memset(out, 0, sizeof(*out));
+    out->type = APRS_T_UNKNOWN;
     // the addresses: destination, source, up to 8 digipeaters, the last with bit 0 set
     while (true) {
         if ((a + 1) * ADDRESS > length) {
@@ -299,44 +593,31 @@ bool aprs_parse(const uint8_t *frame, int length, aprs_packet_t *out)
         return false;
     }
     call_text(frame + ADDRESS, out->call);
-    const uint8_t *p = frame + i + 2;
-    int n = length - (i + 2);
+    // The path's H bits: repeated by a digipeater, and by the ISS / a satellite when the digipeater is its alias
+    // or callsign (the ISS has no link ACK: hearing your own packet back with RS0ISS* is its delivery note)
+    for (int d = 2; d <= a; d++) {
+        const uint8_t *addr = frame + (d * ADDRESS);
 
-    switch (p[0]) {
-        case '!': // a position, no time
-        case '=':
-            return position(out, p + 1, n - 1);
-        case '/': // a position with its time (7 characters)
-        case '@':
-            return (n > 8) && position(out, p + 8, n - 8);
-        case '`': // Mic-E
-        case '\'':
-        case 0x1C:
-        case 0x1D:
-            return mic_e(out, frame, p, n);
-        case '>': // a status; maybe with its time first ("092345z")
-            if ((n >= 8) && is_digit(p[1]) && (p[7] == 'z')) {
-                text_copy(out->text, p + 8, n - 8);
-            } else {
-                text_copy(out->text, p + 1, n - 1);
-            }
-            return true;
-        case ':': // a message ":ADDRESSEE:text{id"; its acknowledgements and the telemetry definitions not kept
-            if ((n < 11) || (p[10] != ':') || starts(p + 11, n - 11, "ack") || starts(p + 11, n - 11, "rej") ||
-                starts(p + 11, n - 11, "PARM.") || starts(p + 11, n - 11, "UNIT.") || starts(p + 11, n - 11, "EQNS.") ||
-                starts(p + 11, n - 11, "BITS.")) {
-                return false;
-            }
-            {
-                int k = 11;
+        if (addr[6] & 0x80) {
+            static const char *const sat_names[] = {"ARISS", "APRSAT", "RS0ISS", "NA1SS", "DP0ISS",
+                                                     "OR4ISS", "IR0ISS", "PSAT"};
+            char digi[APRS_CALL_MAX];
+            char base[APRS_CALL_MAX];
+            int k = 0;
 
-                while ((k < n) && (p[k] != '{')) {
-                    k++;
+            call_text(addr, digi);
+            while ((k < (APRS_CALL_MAX - 1)) && (digi[k] != '\0') && (digi[k] != '-')) {
+                base[k] = digi[k];
+                k++;
+            }
+            base[k] = '\0';
+            out->repeated = true;
+            for (size_t s = 0; s < (sizeof(sat_names) / sizeof(sat_names[0])); s++) {
+                if (strcmp(base, sat_names[s]) == 0) {
+                    out->sat_repeated = true;
                 }
-                text_copy(out->text, p + 11, k - 11);
             }
-            return true;
-        default:
-            return false;
+        }
     }
+    return parse_info(out, frame, frame + i + 2, length - (i + 2), 0);
 }

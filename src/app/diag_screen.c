@@ -2,7 +2,7 @@
  * OWN CODE (not from the upstream OpenDMR project). Built on OpenDMR (Copyright (C) 2026 Junqiang Shi,
  * VA3BPF / BG8AM) and used under its licence: non-commercial use only, see LICENSE.
  *
- * Screen: channel diagnosis. Started as a P25-only screen (one line saying why a P25 channel stayed silent); the author
+ * Screen: channel diagnosis. Started as a P25-only screen (one line saying why a P25 channel stayed silent); Javier
  * asked for it to work on every mode, mainly to tell apart "wrong frequency" from "right frequency, wrong setting"
  * while hunting for one. What each mode shows:
  *   FM       carrier (the noise squelch, before any tone) against audio (squelch AND tone): carrier with no audio

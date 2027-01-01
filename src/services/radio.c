@@ -36,6 +36,7 @@
  */
 
 #include <string.h>
+#include "t3_listen.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "hw.h"
@@ -54,7 +55,7 @@
 #define SCAN_SAMPLE_MS      5 // scanning a digital channel: the signal read this often (radio_scan_peak())
 
 static StaticTask_t task_tcb;
-static StackType_t task_stack[256];
+static StackType_t task_stack[320]; // OWN: +64 for the Tier III engine (t3_follow())
 static TaskHandle_t task;
 
 radio_shared_t rs;
@@ -299,6 +300,35 @@ static void fsm_pass(void)
       transmit_work(): the tones, the VOX, the signal, the receive end beep, the power saving), the results.
    Scanning a digital channel it wakes every SCAN_SAMPLE_MS (5 ms) to read the signal, a DMR burst being on the air
    only 27.5 ms of every 60; step 3 still runs every 25 ms only. */
+// OWN: Tier III listening (t3_listen.c): the engine run, the receiver moved where it says
+#define FLAG2_TIMESLOT_2 0x40 // as tx_target.c
+static void t3_follow(void)
+{
+    static codeplug_channel_t moved; // not on this task's stack
+    t3_listen_tune_t tune;
+    bool here = rs.has_channel && rs.has_requested && !rs.has_new_channel && !rs.is_scanning &&
+                (rs.requested.mode == CODEPLUG_MODE_DMR) && codeplug_channel_rx_only(&rs.requested) &&
+                (rs.requested.rx_freq * 10U == t3_listen_home_hz());
+
+    if (!t3_listen_run(systime_get_ms(), here, &tune) || rs.is_transmitting || rs.ptt_down) {
+        return;
+    }
+    memcpy(&moved, &rs.requested, sizeof(moved));
+    moved.rx_freq = tune.rx_hz / 10U;
+    moved.tx_freq = moved.rx_freq;
+    if (tune.cc <= 15) {
+        moved.tx_colour = tune.cc;
+    }
+    if (tune.slot != 0) {
+        moved.flag2 = (uint8_t)((tune.slot == 2) ? (moved.flag2 | FLAG2_TIMESLOT_2) : (moved.flag2 & ~FLAG2_TIMESLOT_2));
+    }
+    if (!codeplug_frequency_is_valid(moved.rx_freq) || (memcmp(&moved, &rs.channel, sizeof(moved)) == 0)) {
+        return;
+    }
+    squelch_close();
+    tune_channel(&moved, true);
+}
+
 static void radio_task(void *arg)
 {
     TickType_t last_full_pass = 0;
@@ -306,14 +336,33 @@ static void radio_task(void *arg)
     (void)arg;
 
     for (;;) {
-        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(scan_sampling() ? SCAN_SAMPLE_MS : SAMPLE_MS));
+        ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(radio_detect_wait_ms(
+                                     radio_sweep_wait_ms(scan_sampling() ? SCAN_SAMPLE_MS : SAMPLE_MS))));
 
         // 1. a new channel
-        if (rs.has_new_channel) {
+        bool applied = rs.has_new_channel;
+
+        if (applied) {
             rs.p25_follow_pending = false;
+            t3_listen_restart();
             rfsm_event(&fsm, RFSM_CHANNEL, 0);
         } else if (rs.p25_follow_pending) {
             p25_follow_apply();
+        }
+        uint32_t retune = rs.tx_retune;
+
+        if (retune != 0) {
+            rs.tx_retune = 0;
+            transmit_retune(retune);
+        }
+
+        // The spectrum: a point at every wake, the machine waiting (radio_sweep.c)
+        if (radio_sweep_work(applied)) {
+            continue;
+        }
+        // Frequency detection: hunting at every wake, the machine waiting (radio_detect.c)
+        if (radio_detect_work(applied)) {
+            continue;
         }
 
         // 2. scanning a digital channel: a reading at every wake, the rest only once SAMPLE_MS has gone by
@@ -327,6 +376,7 @@ static void radio_task(void *arg)
 
         // 3. the state machine
         fsm_pass();
+        t3_follow();
     }
 }
 
@@ -478,6 +528,17 @@ bool RAM_CODE radio_is_transmitting(void) // also from the systick interrupt (ba
 uint32_t radio_rx_frequency(void)
 {
     return rs.has_requested ? rs.requested.rx_freq : 0;
+}
+
+void radio_tx_retune(uint32_t frequency)
+{
+    rs.tx_retune = frequency;
+    radio_wake();
+}
+
+uint32_t radio_tx_frequency(void)
+{
+    return rs.is_transmitting ? rs.channel.tx_freq : 0;
 }
 
 bool radio_get_channel(codeplug_channel_t *out)

@@ -60,6 +60,9 @@ typedef struct {
 void text_entry_start(text_entry_t *entry, char *text, int max, bool numeric); // the cursor at the end
 bool text_entry_handle(text_entry_t *entry, const ui_event_t *ev);             // true: it took the event (draw again)
 void text_entry_commit(text_entry_t *entry); // takes a tapped character now (leaving the row, saving)
+// Inserts a character at the cursor now (a tapped one committed first): a shortcut key (e.g. '*' as '-' in a
+// callsign). Does nothing in a numeric entry or when the text is full
+void text_entry_put(text_entry_t *entry, char c);
 // list_view_row_t.cursor for the text shown in UTF-8 (codeplug_text_name()), after prefix_bytes of the value
 int16_t text_entry_cursor(const text_entry_t *entry, int prefix_bytes);
 

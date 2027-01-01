@@ -45,6 +45,7 @@
 #include "sms_screen.h"
 #include "extra_options.h"
 #include "ssb_tx.h"
+#include "dtmf_position.h" // OWN
 
 #define BAND_LIMITS_MODES     3 // off, on (the legacy bands), from the CPS
 #define CAPTURE_TIMEOUT_MIN   2 // s
@@ -101,7 +102,7 @@ static const ui_number_t capture_timeout = {
     .unit = "s",
 };
 
-static const ui_number_t scan_delay = {
+const ui_number_t options_scan_delay = {
     .value = &settings.scan_delay,
     .min = SCAN_DELAY_MIN,
     .max = SCAN_DELAY_MAX,
@@ -129,7 +130,7 @@ static const ui_custom_t scan_dwell = {
 
 static const text_id_t scan_modes[SCAN_MODES] = {TEXT_HOLD, TEXT_PAUSE, TEXT_STOP};
 
-static const ui_choice_t scan_mode = {
+const ui_choice_t options_scan_mode = {
     .value = &settings.scan_mode_pause,
     .options = scan_modes,
     .count = SCAN_MODES,
@@ -242,6 +243,46 @@ static void dtmf_sender_id_change(int direction, uint8_t modifiers)
 static const ui_custom_t dtmf_sender_id = {
     .format = dtmf_sender_id_format,
     .change = dtmf_sender_id_change,
+};
+
+// OWN: how dtmf_position_send() goes off on its own, besides the manual "Send position" action: never, right
+// before the voice or right after letting go of the PTT, or every so many minutes (dtmf_position.h)
+static void dtmf_position_auto_format(char *buffer, size_t size)
+{
+    uint8_t mode = dtmf_position_auto_mode();
+
+    switch (mode) {
+        case DTMF_POSITION_AUTO_OFF:
+            snprintf(buffer, size, "%s", text(TEXT_OFF));
+            break;
+        case DTMF_POSITION_AUTO_BEFORE:
+            snprintf(buffer, size, "%s", text(TEXT_DTMF_POSITION_BEFORE));
+            break;
+        case DTMF_POSITION_AUTO_AFTER:
+            snprintf(buffer, size, "%s", text(TEXT_DTMF_POSITION_AFTER));
+            break;
+        default:
+            snprintf(buffer, size, "%u min", (unsigned)dtmf_position_auto_minutes[mode - 3]);
+            break;
+    }
+}
+
+static void dtmf_position_auto_change(int direction, uint8_t modifiers)
+{
+    uint8_t mode = dtmf_position_auto_mode();
+
+    (void)modifiers;
+    if (direction > 0) {
+        mode = (mode < (DTMF_POSITION_AUTO_MODES - 1)) ? (uint8_t)(mode + 1) : 0;
+    } else {
+        mode = mode ? (uint8_t)(mode - 1) : (DTMF_POSITION_AUTO_MODES - 1);
+    }
+    dtmf_position_set_auto_mode(mode);
+}
+
+static const ui_custom_t dtmf_position_auto = {
+    .format = dtmf_position_auto_format,
+    .change = dtmf_position_auto_change,
 };
 
 static const text_id_t private_call_modes[PRIVATE_CALL_MODES] = {TEXT_OFF, TEXT_ON, TEXT_PTT};
@@ -388,9 +429,9 @@ static const ui_item_t radio_options_items[] = {
     {TEXT_BAND_LIMITS, ICONS_COUNT, UI_ITEM_CUSTOM, &band_limits, NULL},
     {TEXT_EXTENDED_RX, ICONS_COUNT, UI_ITEM_BIT, &extended_rx, NULL},
     {TEXT_DMR_FILTER_TIMEOUT, ICONS_COUNT, UI_ITEM_NUMBER, &capture_timeout, NULL},
-    {TEXT_SCAN_DELAY, ICONS_COUNT, UI_ITEM_NUMBER, &scan_delay, NULL},
+    {TEXT_SCAN_DELAY, ICONS_COUNT, UI_ITEM_NUMBER, &options_scan_delay, NULL},
     {TEXT_SCAN_DWELL_TIME, ICONS_COUNT, UI_ITEM_CUSTOM, &scan_dwell, NULL},
-    {TEXT_SCAN_MODE, ICONS_COUNT, UI_ITEM_CHOICE, &scan_mode, NULL},
+    {TEXT_SCAN_MODE, ICONS_COUNT, UI_ITEM_CHOICE, &options_scan_mode, NULL},
     {TEXT_SCAN_ON_BOOT, ICONS_COUNT, UI_ITEM_BIT, &scan_on_boot, NULL},
     {TEXT_BOOT_SCREEN, ICONS_COUNT, UI_ITEM_BIT, &boot_screen, NULL},
     {TEXT_SQUELCH_VHF, ICONS_COUNT, UI_ITEM_CUSTOM, &squelch_vhf, NULL},
@@ -408,6 +449,7 @@ static const ui_item_t radio_options_items[] = {
     // OWN, at the end on purpose (menus.c has the same convention for its own new items)
     {TEXT_DTMF_POSITION_LISTEN, ICONS_COUNT, UI_ITEM_BIT, &dtmf_position_listen, NULL},
     {TEXT_DTMF_SENDER_ID, ICONS_COUNT, UI_ITEM_CUSTOM, &dtmf_sender_id, NULL},
+    {TEXT_DTMF_POSITION_AUTO, ICONS_COUNT, UI_ITEM_CUSTOM, &dtmf_position_auto, NULL},
 };
 
 const ui_list_t radio_options = {

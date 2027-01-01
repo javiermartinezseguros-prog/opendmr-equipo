@@ -43,6 +43,7 @@
 #include "settings.h" // SETTINGS_BIT_EXTENDED_RX
 #include "power.h"
 #include "tones.h"
+#include "custom_data.h"
 
 #define FLASH_PART_OFFSET (128 * 1024)
 
@@ -66,7 +67,7 @@
 #define ZONE_IN_USE_SIZE  32
 #define ZONE_SIZE_16      48  // 16 channels a zone
 #define ZONE_SIZE_80      176 // 80 channels a zone
-#define ZONES_MAX         68
+#define ZONES_MAX         CODEPLUG_ZONES_MAX
 #define LAST_USED_SIZE    (ZONES_MAX + 2)
 #define SQUELCH_MAX       21
 #define SQUELCH_DEFAULT   10
@@ -302,6 +303,17 @@ bool codeplug_add_channel_to_zone(int zone_number, int channel)
     return zone_write(&zone);
 }
 
+uint8_t codeplug_zone_hide_freq(int zone_index)
+{
+    uint8_t block[ZONES_MAX];
+
+    if ((zone_index < 0) || (zone_index >= ZONES_MAX) ||
+        !custom_data_read(CUSTOM_DATA_TYPE_ZONE_HIDE_FREQ, block, sizeof(block))) {
+        return CODEPLUG_HIDE_FREQ_INHERIT;
+    }
+    return (block[zone_index] <= CODEPLUG_HIDE_FREQ_HIDE) ? block[zone_index] : CODEPLUG_HIDE_FREQ_INHERIT;
+}
+
 // The main firmware reads "all channels" one byte before the table (SAFE_MIN(-1, ...) is -1), over zone 0: here it is
 // read where it was meant to be, the last two bytes, and channel 1 is used when that is not a channel in use
 int codeplug_get_last_used_channel(int zone_index)
@@ -420,8 +432,8 @@ static uint32_t channel_address(int number)
 // The 56 stored bytes to numbers (frequencies in 10 Hz, tones as numbers)
 // The order of the mode key, and the analog modes as stored in opendmr_mode (codeplug.h)
 static const uint8_t mode_order[] = {CODEPLUG_MODE_FM, CODEPLUG_MODE_AM, CODEPLUG_MODE_USB, CODEPLUG_MODE_LSB,
-                                     CODEPLUG_MODE_DMR, CODEPLUG_MODE_P25, CODEPLUG_MODE_NXDN, CODEPLUG_MODE_M17,
-                                     CODEPLUG_MODE_YSF, CODEPLUG_MODE_DSTAR};
+                                     CODEPLUG_MODE_DMR, CODEPLUG_MODE_P25, CODEPLUG_MODE_NXDN, // OWN: sin M17 ni D-STAR
+                                     CODEPLUG_MODE_YSF};
 // opendmr_mode: OPENDMR_MODE_TAG | 1 AM, 2 USB, 3 LSB; anything else FM (the byte was the GD-77's Tx signalling, 0 ..
 // 3 in an old codeplug: the tag keeps such a value from being taken for a mode)
 static const uint8_t analog_modes[] = {CODEPLUG_MODE_FM, CODEPLUG_MODE_AM, CODEPLUG_MODE_USB, CODEPLUG_MODE_LSB};

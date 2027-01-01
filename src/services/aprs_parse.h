@@ -32,10 +32,31 @@
 #define APRS_PARSE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
-#define APRS_CALL_MAX 10 // "BG8AM-15" and its 0
-#define APRS_TEXT_MAX 48 // the text kept (UTF-8, cut on a character), and its 0
+#define APRS_CALL_MAX      10 // "BG8AM-15" and its 0
+#define APRS_TEXT_MAX      68 // the text kept (UTF-8, cut on a character), and its 0
+#define APRS_MSG_TEXT_MAX  67 // a message's text (APRS 1.0.1 ch. 14)
+#define APRS_MSGNO_MAX     5  // a message number's characters, without the 0
+#define APRS_ADDRESSEE_LEN 9  // the addressee field's characters, padded with spaces
+#define APRS_NAME_MAX      9  // an object / item name's characters, without the 0
+
+// The kind of packet (RadioFoundry's aprs_fmt.h): what the info field starts with
+typedef enum {
+    APRS_T_UNKNOWN = 0,
+    APRS_T_POSITION,
+    APRS_T_MICE,
+    APRS_T_OBJECT,
+    APRS_T_ITEM,
+    APRS_T_STATUS,
+    APRS_T_MESSAGE,
+    APRS_T_THIRD_PARTY,
+    APRS_T_QUERY,
+    APRS_T_WEATHER,
+    APRS_T_TELEMETRY,
+    APRS_T_OTHER,
+} aprs_type_t;
 
 typedef struct {
     char call[APRS_CALL_MAX];
@@ -44,9 +65,27 @@ typedef struct {
     int32_t lon_e6;  // east +
     char symbol[2];  // the symbol table and code ('/', '>': a car)
     char text[APRS_TEXT_MAX];
+    aprs_type_t type;               // the kind of packet
+    bool messaging;                 // the station takes messages ('=' / '@' position)
+    bool killed;                    // an object / item killed ('_')
+    char name[APRS_NAME_MAX + 1];   // object / item name, trailing spaces removed
+    char addressee[APRS_CALL_MAX];  // message: who it is for, trailing spaces removed
+    char msgno[APRS_MSGNO_MAX + 1]; // message: its number, "" if none
+    bool ack;                       // the message is an acknowledgement of msgno
+    bool rej;                       // ... a rejection of msgno
+    bool repeated;                  // a digipeater in the path has repeated it (its H bit)
+    bool sat_repeated;              // ... the ISS / a satellite alias or callsign (ARISS, APRSAT, RS0ISS...): heard
+                                    // by satellite, the closest to a delivery note an unconnected UI frame gets
 } aprs_packet_t;
 
-// false: not an APRS packet of a kind kept (an object, an item, a third-party packet, telemetry ...), or broken
+// false: not an APRS packet of a kind kept (unknown / other, or broken)
 bool aprs_parse(const uint8_t *frame, int length, aprs_packet_t *out);
+
+// The information fields we send (RadioFoundry's aprs_fmt.c): lengths written, 0 if it doesn't fit max (with its 0)
+size_t aprs_build_status(const char *text, char *out, size_t max); // ">text"
+size_t aprs_build_message(const char *addressee, const char *text, const char *msgno, char *out,
+                          size_t max); // ":ADDRESSEE:text{msgno" (msgno NULL / "": none)
+size_t aprs_build_ack(const char *addressee, const char *msgno, bool reject, char *out,
+                      size_t max); // ":ADDRESSEE:ack12345" / "rej..."
 
 #endif

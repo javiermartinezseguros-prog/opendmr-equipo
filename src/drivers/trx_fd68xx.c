@@ -169,6 +169,15 @@ void fd68xx_tune(uint32_t frequency)
     trx_spi_write(REG_CONTROL, CONTROL_RX);
 }
 
+// The same transmitting (the FD6818, 2026-12-05 with a HackRF: the frequency alone not taken; with the toggle the
+// carrier drops some 0.35 ms, then 0.2 ms unsettled, whatever the step)
+void fd68xx_tune_tx(uint32_t frequency)
+{
+    fd68xx_set_frequency(frequency);
+    trx_spi_write(REG_CONTROL, CONTROL_TX & (uint16_t)~CONTROL_VCO_CALIBRATION);
+    trx_spi_write(REG_CONTROL, CONTROL_TX);
+}
+
 uint16_t fd68xx_read_id(void)
 {
     if (!id_read) {
@@ -506,6 +515,66 @@ void fd68xx_tx_fsk(const uint8_t *data, uint32_t length, bool wide)
     trx_spi_write(REG_CONTROL, CONTROL_TX);
 }
 
+/* FFSK receive (MDC1200, #472): the FSK modem as the UV-K5 firmware's MDC1200 receiver (OneOfEleven,
+   BK4819_enable_mdc1200_rx()): Tone2's frequency the FSK's base (1200 Hz), it looks for the 4 sync bytes in either
+   polarity and gives the length bytes after them as they came (inverted with the sync: mdc_rx.c tries both).
+   fd68xx_tx_fsk() leaves the modem off: armed again after a transmission (receive_on()) */
+
+#define FSK_MODE_RX         0x3F03          // FFSK 1200 / 1800 Hz, its Rx gain and bandwidth, on
+#define REG_FSK_THRESHOLDS  0x5E
+#define FSK_FIFO_THRESHOLDS ((64 << 3) | 1) // almost full, almost empty
+#define FSK_RX_ON           0x1000
+#define IRQ_FSK_RX_DONE     0x2000
+#define IRQ_FSK_RX_SYNC     0x0002
+
+static void fsk_rx_restart(void)
+{
+    trx_spi_write(REG_FSK, FSK_CLEAR_FIFOS | FSK_SYNC_4);
+    trx_spi_write(REG_FSK, FSK_RX_ON | FSK_SYNC_4);
+}
+
+void fd68xx_fsk_rx(const uint8_t sync[4], uint8_t length, bool on)
+{
+    if (!on) {
+        trx_spi_write(REG_IRQ_ENABLE, 0x0000);
+        trx_spi_write(REG_FSK, 0x0000);
+        trx_spi_write(REG_FSK_MODE, 0x0000);
+        return;
+    }
+    trx_spi_write(REG_TONES, 0x0000);
+    trx_spi_write(REG_TONE2_HZ, tone_word(1200));
+    trx_spi_write(REG_FSK_MODE, FSK_MODE_RX);
+    trx_spi_write(REG_FSK_SYNC01, (uint16_t)((sync[0] << 8) | sync[1]));
+    trx_spi_write(REG_FSK_SYNC23, (uint16_t)((sync[2] << 8) | sync[3]));
+    trx_spi_write(REG_FSK_CRC, FSK_CRC_OFF);
+    trx_spi_write(REG_FSK_THRESHOLDS, FSK_FIFO_THRESHOLDS);
+    trx_spi_write(REG_FSK_LENGTH, (uint16_t)((length - 1) << 8));
+    fsk_rx_restart();
+    trx_spi_write(REG_IRQ_ENABLE, IRQ_FSK_RX_SYNC | IRQ_FSK_RX_DONE);
+    trx_spi_write(REG_IRQ, 0);
+}
+
+bool fd68xx_fsk_rx_poll(uint8_t *data, uint8_t length)
+{
+    if (!(trx_spi_read(REG_FLAGS) & IRQ_PENDING)) {
+        return false;
+    }
+    trx_spi_write(REG_IRQ, 0);
+    if (!(trx_spi_read(REG_IRQ) & IRQ_FSK_RX_DONE)) {
+        return false; // the sync: the rest comes
+    }
+    for (uint8_t i = 0; i < length; i += 2) { // 16 bits at a time, the first byte low
+        uint16_t word = trx_spi_read(REG_FSK_FIFO);
+
+        data[i] = (uint8_t)word;
+        if ((i + 1) < length) {
+            data[i + 1] = (uint8_t)(word >> 8);
+        }
+    }
+    fsk_rx_restart(); // the next packet
+    return true;
+}
+
 void fd68xx_af_out(bool on)
 {
     trx_spi_write(REG_AF, on ? af_on : AF_MUTED);
@@ -594,6 +663,89 @@ void fd68xx_set_tx_tone(uint16_t tone)
 }
 
 // 0x0C: bit 10 CTCSS, bit 14 DCS, bit 15 inverted DCS (the stock firmware, 0x300EE06 / 0x300EE10)
+/* Frequency detection: the BK4819's frequency scan and CTCSS / DCS scan (the UV-K5 firmwares' scanner: egzumer
+   app/scanner.c, driver/bk4819.c), the same on the FD6818 (#685, measured 2026-12-23: a transmitter nearby read to
+   100 Hz in 0.22 - 0.29 s on any frequency tuned; nothing there: a frequency of the noise). The CTCSS / DCS scan
+   needs the receiver on the transmitter's frequency. */
+
+#define REG_FREQ_SCAN      0x32   // bit 0: the scan on; 15:14 its time (0: 0.2 s); the rest as the reset left them
+#define REG_FREQ_SCAN_HIGH 0x0D   // bit 15: busy; 10:0 the frequency's top bits (10 Hz)
+#define REG_FREQ_SCAN_LOW  0x0E
+#define REG_CTCSS_SCAN     0x68   // bit 15: none; 12:0 the tone (x 0.4843: 0.1 Hz)
+#define REG_DCS_SCAN_HIGH  0x69   // bit 15: none (not always); 11:0 the 23 bit word's top 12 bits (as received: turned)
+#define REG_DCS_SCAN_LOW   0x6A   // 11:0 its low 12 bits
+#define CSS_SCAN_MODE      0x0300 // REG_CSS_MODE: no tone squelch, DCS 23 bit, the automatic bandwidths off
+#define DCS_WORD_BITS      23
+
+void fd68xx_freq_count(bool on)
+{
+    uint16_t value = trx_spi_read(REG_FREQ_SCAN) & (uint16_t)~0xC001; // the shortest time
+
+    trx_spi_write(REG_FREQ_SCAN, value | (on ? 1 : 0));
+}
+
+bool fd68xx_freq_count_read(uint32_t *frequency)
+{
+    uint16_t high = trx_spi_read(REG_FREQ_SCAN_HIGH);
+
+    if (high & 0x8000) {
+        return false;
+    }
+    *frequency = ((uint32_t)(high & 0x7FF) << 16) | trx_spi_read(REG_FREQ_SCAN_LOW);
+    return true;
+}
+
+void fd68xx_css_scan(bool on)
+{
+    trx_spi_write(REG_CSS_MODE, on ? CSS_SCAN_MODE : 0x0000);
+}
+
+// A received DCS word (any of its 23 turns, maybe inverted) to the tone (TONES_DCS ...); CODEPLUG_CSS_NONE: none.
+// An inverted code is another's normal one (D754I is D116N on the air): the normal one is taken
+static uint16_t dcs_of_word(uint32_t word)
+{
+    const uint32_t mask = (1UL << DCS_WORD_BITS) - 1;
+
+    for (int inverted = 0; inverted < 2; inverted++) {
+        uint32_t w = inverted ? (~word & mask) : (word & mask);
+
+        for (int turn = 0; turn < DCS_WORD_BITS; turn++) {
+            uint16_t code = (uint16_t)(w & 0x1FF);
+
+            if ((((w >> 9) & 0x7) == 0x4) && (dcs_word(code) == w)) {
+                uint16_t digits = (uint16_t)((((code >> 6) & 0x7) << 8) | (((code >> 3) & 0x7) << 4) | (code & 0x7));
+
+                return (uint16_t)(TONES_DCS | (inverted ? TONES_DCS_INVERTED : 0) | digits);
+            }
+            w = ((w >> 1) | ((w & 1) << (DCS_WORD_BITS - 1))) & mask;
+        }
+    }
+    return CODEPLUG_CSS_NONE;
+}
+
+// What the scan heard: a DCS code (TONES_DCS ...), a CTCSS tone in 0.1 Hz (not rounded to the standard ones), or
+// CODEPLUG_CSS_NONE
+uint16_t fd68xx_css_scan_read(void)
+{
+    uint16_t high = trx_spi_read(REG_DCS_SCAN_HIGH);
+
+    // the FD6818 hearing a CTCSS tone gives 0x4AAA here (bit 15 clear too): a DCS code only when its word checks
+    if (!(high & 0x8000)) {
+        uint32_t word = ((uint32_t)(high & 0xFFF) << 12) | (trx_spi_read(REG_DCS_SCAN_LOW) & 0xFFF);
+        uint16_t dcs = dcs_of_word(word);
+
+        if (dcs != CODEPLUG_CSS_NONE) {
+            return dcs;
+        }
+    }
+    uint16_t ctcss = trx_spi_read(REG_CTCSS_SCAN);
+
+    if (ctcss & 0x8000) {
+        return CODEPLUG_CSS_NONE;
+    }
+    return (uint16_t)(((uint32_t)(ctcss & 0x1FFF) * 4843) / 10000);
+}
+
 bool fd68xx_rx_tone_detected(uint16_t tone)
 {
     uint16_t flags;

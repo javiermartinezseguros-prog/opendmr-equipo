@@ -2,6 +2,7 @@
    Solo se tocan los bytes del dato editado; el resto queda como estaba. */
 (function (raiz) {
   'use strict';
+  const AJ = typeof module !== 'undefined' ? require('./ajustes.js') : raiz.AJ;
   const CAB = 'OPENDMR-CPS 1\n', TAM = 0xAF000, F = 0x20000;
   const CANAL = 56, BANCO = 128, ZONAS_MAX = 68, A_ZONAS_USO = 0x8010, A_ZONAS = 0x8030;
   const A_CONTACTOS = F + 0x87620, A_GRUPO_LARGO = F + 0x8D620, A_GRUPOS = F + 0x8D6A0;
@@ -85,6 +86,7 @@
       n, nombre: nombre(m, a), rx: frec(16), tx: frec(20), modo, potencia: m[a + 25],
       tonoRx: tono(m, a + 32), tonoTx: tono(m, a + 34), grupo: m[a + 43], color: m[a + 44] & 15,
       contacto: u16(m, a + 46), ranura: m[a + 49] & 0x40 ? 2 : 1, soloRx: !!(m[a + 51] & 4), ancho: m[a + 51] & 2 ? 25 : 12.5,
+      ocultarFrec: (m[a + 50] >> 2) & 3,  // codeplug.h CODEPLUG_HIDE_FREQ_x: 0 como la radio/zona, 1 mostrar, 2 ocultar
     };
   }
   function ponerCanal(cp, n, campo, v) {
@@ -115,6 +117,7 @@
       case 'ranura': return pbits(49, 0x40, Number(v) === 2);
       case 'soloRx': return pbits(51, 4, v);
       case 'ancho': return pbits(51, 2, Number(v) === 25);
+      case 'ocultarFrec': m[a + 50] = (m[a + 50] & ~0x0C) | ((v & 3) << 2); return;
       default: throw new Error('Campo desconocido: ' + campo);
     }
   }
@@ -197,7 +200,7 @@
       if (!bit(cp.m, A_ZONAS_USO, i) || cp.m[dirZona(cp, i)] === 0xFF) continue;  // sin nombre: restos de memoria
       const a = dirZona(cp, i), lista = [];
       for (let k = 0; k < cp.porZona && u16(cp.m, a + 16 + 2 * k) >= 1 && u16(cp.m, a + 16 + 2 * k) <= 1024; k++) lista.push(u16(cp.m, a + 16 + 2 * k));
-      r.push({ i, nombre: nombre(cp.m, a), canales: lista });
+      r.push({ i, nombre: nombre(cp.m, a), canales: lista, ocultarFrec: AJ.zonaOcultarFrec(cp, i) });
     }
     return r;
   }
@@ -230,6 +233,22 @@
     return i;
   }
   const quitarZona = (cp, i) => pbit(cp.m, A_ZONAS_USO, i, 0);
+
+  // Canales para «Recibir datos» del firmware: solo recepción. POCSAG no tiene una frecuencia única: no va.
+  const DATOS = [['ACARS 131.550', 131.55, 'AM'], ['VDL2 136.975', 136.975, 'FM']];
+  function zonaDatos(cp) {
+    if (zonas(cp).some((z) => z.nombre === 'DATOS')) throw new Error('Ya hay una zona DATOS.');
+    if (zonas(cp).length >= ZONAS_MAX) throw new Error('No entran más zonas.');
+    if (canales(cp).length + DATOS.length > 1024) throw new Error('No entran más canales.');
+    const nuevos = DATOS.map(([nom, mhz, modo]) => {
+      const n = agregarCanal(cp);
+      Object.entries({ nombre: nom, modo, rx: mhz, tx: mhz, soloRx: true }).forEach(([k, v]) => ponerCanal(cp, n, k, v));
+      return n;
+    });
+    const i = agregarZona(cp, 'DATOS');
+    ponerZona(cp, i, { canales: nuevos });
+    return i;
+  }
 
   // ---- contactos (1..1024) ----
   const dirContacto = (i) => A_CONTACTOS + (i - 1) * 24;
@@ -310,7 +329,7 @@
   }
 
   const CP = {
-    CAB, TAM, VFO_A, VFO_B, general, ponerGeneral, aprs, ponerAprs, duplicarAprs, POTENCIAS, MODOS, abrir, guardar, canales, canal, ponerCanal, agregarCanal, quitarCanal,
+    zonaDatos, CAB, TAM, VFO_A, VFO_B, general, ponerGeneral, aprs, ponerAprs, duplicarAprs, POTENCIAS, MODOS, abrir, guardar, canales, canal, ponerCanal, agregarCanal, quitarCanal,
     zonas, ponerZona, agregarZona, ampliarZonas, quitarZona, contactos, ponerContacto, agregarContacto, quitarContacto,
     grupos, ponerGrupo, agregarGrupo, quitarGrupo,
   };

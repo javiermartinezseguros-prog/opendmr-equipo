@@ -58,7 +58,7 @@ test('escribe solo lo editado, con copia previa, y reinicia', async () => {
   const original = archivo(), nuevo = archivo();
   nuevo[14 + 0x3790] = 65; nuevo[14 + 0x20FFF] = 1; nuevo[14 + 0x21000] = 2;
   let copia = null;
-  assert.equal(await Radio.escribir(radio, original, nuevo, (b) => { copia = b; }), 3);
+  assert.equal((await Radio.escribir(radio, original, nuevo, (b) => { copia = b; })).escritos, 3);
   assert.deepEqual([radio.img[0x3790], radio.img[0x20FFF], radio.img[0x21000], radio.img[0x6000]], [65, 1, 2, 7]);
   assert.equal(copia[14 + 0x3790], 0xFF);
   assert.deepEqual(radio.pedidos.at(-1), [0x43, 6]);
@@ -72,7 +72,7 @@ test('si la radio cambió en lo editado, no escribe nada', async () => {
 });
 test('sin cambios no toca la radio', async () => {
   const radio = radioCompleta(new Uint8Array(0xAF000));
-  assert.equal(await Radio.escribir(radio, archivo(), archivo(), () => {}), 0);
+  assert.equal((await Radio.escribir(radio, archivo(), archivo(), () => {})).escritos, 0);
   assert.equal(radio.pedidos.length, 0);
 });
 

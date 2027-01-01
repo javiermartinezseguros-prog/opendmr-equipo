@@ -90,6 +90,45 @@ void extra_option_set(uint32_t bit, bool on)
     }
 }
 
+// OWN: only 2 bits (above), so a few round levels, not one per dBm; the UI (scan.c) still steps by 2 dB, this only
+// snaps what gets saved to the closest of these on write; 0 is "none" (scan_threshold() below), not a real level
+static const int16_t SCAN_THRESHOLD_DBM[4] = {0, -110, -90, -70};
+
+int extra_options_scan_threshold(void)
+{
+    uint32_t step = (block.bits & EXTRA_OPTIONS_SCAN_THRESHOLD_MASK) >> EXTRA_OPTIONS_SCAN_THRESHOLD_SHIFT;
+
+    return SCAN_THRESHOLD_DBM[step];
+}
+
+void extra_options_set_scan_threshold(int dbm)
+{
+    uint32_t step = 0;
+
+    if (dbm != 0) {
+        int best_diff = -1;
+
+        for (uint32_t i = 1; i < 4; i++) {
+            int diff = dbm - SCAN_THRESHOLD_DBM[i];
+
+            if (diff < 0) {
+                diff = -diff;
+            }
+            if ((best_diff < 0) || (diff < best_diff)) {
+                best_diff = diff;
+                step = i;
+            }
+        }
+    }
+
+    uint32_t bits = (block.bits & ~EXTRA_OPTIONS_SCAN_THRESHOLD_MASK) | (step << EXTRA_OPTIONS_SCAN_THRESHOLD_SHIFT);
+
+    if (bits != block.bits) {
+        block.bits = bits;
+        (void)flash_write(ADDRESS, (const uint8_t *)&block, sizeof(block));
+    }
+}
+
 uint8_t extra_options_sat_elevation(void)
 {
     uint8_t stored = block.sat_elevation; // degrees + 1

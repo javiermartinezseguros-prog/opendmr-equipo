@@ -75,6 +75,15 @@ when released; for example SK1 + ▼ long). While it is open the squelch value s
 closes by itself on another channel or frequency, at the PTT, or when a scan starts; in dual watch it keeps the watch
 on the selected path. On a digital channel a bubble says "FM, AM, SSB only".
 
+**Identify** (VFO only; no keys by default: set them in Key settings, or use the Identify tile of the VFO's editing
+screen). Tells which digital mode is on the VFO's receive frequency: DMR, P25, NXDN48, NXDN96, C4FM (YSF), D-STAR or
+M17, and what the signal carries: DMR's colour code (and timeslot when the signal tells it: a repeater, or direct mode
+TDMA), P25's NAC, NXDN's RAN, the YSF DG-ID, the M17 CAN; "Encrypted" for a DMR or P25 signal that is. All the modes
+are looked for on the same recording, no codec is loaded, so a transmission is usually told in 0.3 - 1.5 s. Nothing
+digital (no signal, FM, noise) shows "No digital signal" after 3 s; it keeps looking. The left key (Apply) sets the VFO
+to the mode found and its colour code / NAC / RAN / DG-ID / CAN; Back leaves the VFO as it was. The radio only
+receives while this screen is shown.
+
 **What the keys change on a channel is for now**: squelch, power, timeslot, mode, bandwidth, and a talk group or
 contact picked go back to the channel's own after another channel, the VFO, the channel details or power off; nothing
 is written into the codeplug. To change a channel for good, use the channel details (SK2 + menu key). The timeslot is
@@ -341,6 +350,7 @@ As the channel's editing screen (see [3](#editing-hold-the-menu-key)); after the
 | Scan lo › / Scan hi › | The menu key: the receive frequency becomes the lower / upper limit of the VFO scan; the knob left: cleared (None), the scan goes back to the whole band of the receive frequency |
 | Tx <-> Rx › | Swap the frequencies |
 | Rx -> Tx › / Tx -> Rx › | Copy the receive frequency to transmit / the other way |
+| Identify › | Which digital mode is on the receive frequency, and its colour code / NAC / RAN / DG-ID / CAN; Apply puts it into the VFO (see [Identify](#shortcuts-on-the-main-screens-defaults)) |
 | New chan › | Save the VFO as a new channel ("New channel N"); also appended to the zone in use, unless All Channels is selected; asks first |
 | Details › | All the settings of this VFO (as the channel details) |
 
@@ -376,6 +386,10 @@ As the channel's editing screen (see [3](#editing-hold-the-menu-key)); after the
   (the noise is heard); a receive tone still applies. The squelch changed on a channel is for now (back to the
   channel's own after another channel, the VFO or power off); on a VFO it is kept. A channel without its own squelch
   uses the band's default squelch of Radio options.
+- FM, MDC1200: a caller's MDC1200 PTT ID (or another MDC1200 packet) shows as a caller card: its unit ID large (4 hex
+  digits; a private contact's name when a contact has that number, the ID then under it), `MDC1200` under it, `EMERG`
+  in the status bar for an emergency. The card stays while the carrier is heard and 5 s after (a PTT ID sent at the
+  end of a transmission), and the ID goes into Last heard. It is decoded under a closed squelch as well.
 
 ---
 
@@ -533,6 +547,22 @@ renaming zones and reordering channels still need the CPS.
 
 dBm (large), S meter, frequency and mode. * shows the raw signal and noise readings too.
 
+### Freq detect
+
+Finds a transmitter close by, on any frequency of the VHF and UHF bands, without knowing where to look: the RF chip
+counts the frequency of a strong signal directly. Hold the radio near the transmitting one.
+
+- While looking the title shows "Detecting..."; a transmitter found shows its **Freq** (as counted, 10 Hz) in about
+  two seconds.
+- Then the radio listens on it: a digital mode is identified as on the Identify screen (DMR colour code, P25 NAC, NXDN
+  RAN, C4FM DG-ID, M17 CAN); else it is **FM**, heard through the speaker, with its **Tone** (CTCSS, or the DCS code;
+  an inverted code shows as the normal code it is on the air: D754I as D116N).
+- When the signal stops it looks again; the last one stays on the screen.
+- The menu key (**Save**): choose the frequency as counted or rounded to 2.5, 6.25 or 12.5 kHz steps; the VFO in use
+  is set to it (frequency, mode, tone or colour code ...) and the VFO screen shows.
+- Signals on the air all the time are found (FM, P25, NXDN, C4FM, D-STAR, M17, a DMR repeater). **DMR direct mode is
+  not**: it transmits in one timeslot only, half of the time.
+
 ### FM radio (SK1)
 
 <img src="manual/en/fm-radio.png" alt="FM radio">
@@ -629,7 +659,57 @@ with CPS".
   shows it. **#** switches the filter off (all passes) and on again. Set the threshold in **Options → General
   options → Sat filter elevation**: the radio saves it, from 0° to 89° with 20° as the default; 0° lists all the
   passes.
+- **Digital voice** (SO-131's digital voice days, for example): mark the satellite with a **Digital mode** on the CPS's
+  Satellites page (DMR, P25, D-STAR or C4FM). Its pass screen then shows the mode on the voice frequencies (FM at
+  first), and **#** switches them between FM and that mode, until the next pass is opened. A digital mode uses
+  simplex settings and no CTCSS: DMR colour code 1, TS1, TG 99, direct mode (the satellite repeats FM: no DMR repeater
+  to wait for); P25 NAC 293 to TG 1; C4FM DN, DG-ID 0; D-STAR to CQCQCQ, no repeater. Whether a satellite's
+  transponder passes a digital signal is up to the satellite: follow its operators' schedule.
+- **SSTV**: on the voice frequencies of an FM satellite, **▲** opens the SSTV page over the pass (below). It keeps
+  the Doppler correction while it receives, and while it sends.
 
+### SSTV
+
+<img src="manual/en/sstv.png" alt="SSTV receive"> <img src="manual/en/sstv-zoom.png" alt="SSTV zoom">
+<img src="manual/en/sstv-menu.png" alt="SSTV menu"> <img src="manual/en/sstv-send.png" alt="SSTV send">
+
+Main menu → **SSTV** (after Satellite): slow-scan TV pictures, received and sent on the channel or VFO of the main
+screen, which must be **FM** (else: "Needs an FM channel"). The radio keeps **one received picture** and **one
+picture to send** (written by the OpenDMR CPS's SSTV page, see [13](#13-cps-hotspot-firmware-update)), both at full
+size, kept when the radio is off.
+
+**Receiving.** The receiver runs only while this page is open. 14 modes are found by their header (VIS code), with no
+setting: Robot 36 and 72; PD 50, 90, 120, 160, 180, 240 and 290; Martin 1 and 2; Scottie 1, 2 and DX. The picture is
+drawn row by row as it comes in; under it are the mode, the rows, **Sync** (how well the line pulses are found),
+**Offset** (how far the tones are off, in Hz: small offsets are followed by themselves) and the signal in dBm. A
+finished picture replaces the last one and gives a short beep. Waiting, the page shows the last picture dimmed, with
+its time and mode ("Last 12:11 PD120").
+
+**Looking at it.** The pictures are bigger than the screen (PD120 is 640 × 496). The **knob** opens the zoom view
+(clockwise at **1:1**, anticlockwise with the whole picture fitted); there the knob goes between the whole picture,
+**1:1** and **2:1**, **▲ ▼ ◀ ▶** move it, and a small map in the corner shows where you are. The zoom shows in the status
+bar when there is room; the back key returns to the receive view.
+
+**Sending.** **PTT** on the page opens the send view: the picture (the CPS's one, or else the received one), its mode,
+how long it takes on the air and the channel. **PTT again sends it.** The send view shows a red line moving down the
+picture, the rows, the time left and the power. **Back** or **PTT** stops it. At the end a bubble says "Image sent"
+or "Not sent". The picture goes out in the mode it was written or received in: Robot 36 takes 36 s, PD120 about
+2 minutes, PD290 almost 5 minutes; keep the transmit timeout longer than that.
+
+**The menu key:**
+
+| Item | |
+|---|---|
+| View image | The zoom view of the received picture |
+| Send received image | The send view with the received picture |
+| Send CPS image | The send view with the CPS's picture ("No image" when none was written) |
+| Receive | The receiver on / off while the page is open (off: the page only shows the pictures) |
+| Beep when received | The beep at the end of a picture |
+
+**From a satellite.** On the pass screen of an FM satellite (the voice frequencies), **▲** opens this page on the
+satellite's downlink. The receive frequency keeps following the Doppler (in 500 Hz steps), and while sending the
+uplink is moved in steps too, without ending the transmission. Back returns to the pass. The ISS sends SSTV (PD120,
+145.800 MHz) on some event days: open its pass and wait on this page.
 ### GPS
 
 <img src="manual/en/gps.png" alt="GPS">
@@ -714,7 +794,8 @@ heard; off by default); Timezone (an hour a step, a quarter with SK2 held); Time
 Caller's place (the city and state of a DMR caller on the receive screen; the country always shows); Recent callers
 (the last two callers under the talk group line on a DMR or P25 channel, on by default); Hide freq (Off / Dual Watch / All:
 channels shown with their name and the rest of the panel, without the RX / TX frequencies, in dual watch only or on the
-channel screen too; the name takes their room; the VFO still shows its frequency); Style (Colour, or Classic: the
+channel screen too; the name takes their room; the VFO still shows its frequency); Show dist (the distance and direction
+to the channel's location, set in the CPS, on the channel screen, e.g. `12.3km NE`; needs your own location; off by default); Style (Colour, or Classic: the
 controls as up to 0.11; today the S meter: one bar from green to yellow, or segments in green; red over S9 in both);
 Theme (the whole look, colours and bands):
 
@@ -924,8 +1005,21 @@ py tools\ids\id_db.py write COM6             (the radio on, the cable in)
 about 3 minutes (the cable goes up to 750 000 baud; `--baud 250000` or so for a cable that isn't reliable); writing a newer list again only sends the parts that changed.
 While it is there it is used instead of the CPS's database; RadioID's list has no surnames.
 
-### DMR hotspot (MMDVM)
+### SSTV pictures (OpenDMR CPS)
 
+The OpenDMR CPS's **SSTV** page writes the picture to send and reads the two pictures the radio keeps:
+
+- **Image to send**: **Open picture**, choose the **Mode** (the size and the time on the air are shown) and how the
+  picture is fitted to the mode's shape: **Fill (edges cut)** or **Whole (black bars)**. **Write to radio** replaces
+  the radio's picture to send (Robot 36 takes a few seconds, PD290 about a minute). It is written on its own, not with
+  the codeplug.
+- **On the radio**: **Read received image** / **Read image to send** show the picture with its mode, time, frequency,
+  tone offset and how many lines came in (complete, ended early or not complete); **Save PNG** saves it at its proper
+  shape.
+
+The pictures are kept in the flash after the CPS's DMR ID database, which the OpenDMR CPS keeps below them.
+
+### DMR and YSF hotspot (MMDVM)
 1. General options → Hotspot: **MMDVM** or **BlueDV**;
 2. Plug in the programming cable and run MMDVMHost (or BlueDV) on the computer with the cable's serial port;
 3. When the computer starts talking MMDVM, the radio shows the hotspot screen: the calls in and out or the host's IP
@@ -956,4 +1050,6 @@ firmware: see the README.
 - YSF: DN (V/D mode 2) simplex voice only, always to ALL; VW (full rate) is shown, not played; no Wires-X, pictures or
   other data. GPS rides in DN / V-D1 calls only (VW has none); the transmit side has not been tested with a Yaesu radio.
 - D-STAR: voice and the message (no GPS / D-PRS, fast data); one repeater (the CPS's General page); YOUR set in the CPS only; tone frames are not played.
+- SSTV: one received picture and one to send are kept; no text or callsign is added to a picture; the receiver
+  runs only on its page; FM only. Sending from a satellite has not been tried on the air.
 - Not fully tested on the air yet: the hotspot's CW ID, satellite passes, talkaround, distance sort.

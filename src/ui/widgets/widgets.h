@@ -200,7 +200,9 @@ typedef enum {
     BARS_KEY_ARROWS = 0, // the four arrows' mark
     BARS_KEY_KNOB,       // the knob's mark
     BARS_KEY_MENU,       // the menu key (left)
-    BARS_KEY_BACK        // the back key (right)
+    BARS_KEY_BACK,       // the back key (right)
+    BARS_KEY_ARROWS_KNOB, // the arrows' mark and the knob's: the arrows lit and the knob do the same thing
+    BARS_KEY_PTT          // the PTT, by name (the SSTV page: it sends the image)
 } bars_key_t;
 typedef struct {
     bars_key_t key;
@@ -226,6 +228,7 @@ typedef struct {
     const char *line_right;  // right aligned on the line, in the label colour (P25: the NAC); NULL: none
     bool line_right_squelch; // line_right is the squelch: ICONS_SQUELCH before it
     bool line_right_monitor; // and the monitor is on (#313): ICONS_SOUND instead, both in the warning colour
+    const char *line_distance; // the channel from us ("12.3km NE", position.c), ICONS_LOCATION chip; NULL: none
     const char *recent[CHANNEL_PANEL_RECENT];        // the last heard callers ("EA1ABC John"); NULL: no row
     const char *recent_detail[CHANNEL_PANEL_RECENT]; // after the caller: the talk group or "PC"; NULL: none
     const char *recent_when[CHANNEL_PANEL_RECENT];   // right aligned on the row, e.g. "3 min"

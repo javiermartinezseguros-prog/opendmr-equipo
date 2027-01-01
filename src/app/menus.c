@@ -45,14 +45,22 @@
 #include "rssi_screen.h"
 #include "diag_screen.h"  // OWN
 #include "spectrum_screen.h"  // OWN
+#include "data_screen.h"      // OWN
 #include "freq_scan_screen.h"  // OWN
 #include "compass_screen.h"  // OWN
 #include "team_screen.h"  // OWN
 #include "seek_screen.h"  // OWN
 #include "track_screen.h"  // OWN
+#ifndef OPENDMR_SIN_JUEGOS
+#include "games_menu.h"  // OWN
+#endif
+#include "detect_screen.h"
 #include "fm_radio.h"
 #include "gps_screen.h"
 #include "satellite_screen.h"
+#ifndef OPENDMR_SIN_SSTV
+#include "sstv_screen.h"
+#endif
 #include "calibration.h"
 #include "freq_cal_screen.h"
 #include "lock_screen.h"
@@ -61,6 +69,7 @@
 #include "key_settings.h"
 #include "menus.h"
 #include "lockouts.h"
+#include "p25_rxonly_screen.h"
 
 #define TIMEZONE_UTC      64   // timezone: lower 7 bits, quarters of an hour from UTC - 64
 #define TIMEZONE_LOCAL    0x80 // timezone: show the local time
@@ -318,6 +327,23 @@ static const ui_custom_t recent_callers = {
     .is_bool = true,
 };
 
+static void show_distance_format(char *buffer, size_t size)
+{
+    snprintf(buffer, size, "%s", text(extra_option(EXTRA_OPTION_SHOW_CHANNEL_DIST) ? TEXT_ON : TEXT_OFF));
+}
+
+static void show_distance_change(int direction, uint8_t modifiers)
+{
+    (void)modifiers;
+    extra_option_set(EXTRA_OPTION_SHOW_CHANNEL_DIST, direction > 0);
+}
+
+static const ui_custom_t show_distance = {
+    .format = show_distance_format,
+    .change = show_distance_change,
+    .is_bool = true,
+};
+
 // Channels with only their name (and zone, talk group...), without the RX / TX frequencies: Off, in Dual Watch only
 // (the single channel screen has room for them, #252), or All (the channel screen too). The VFO keeps its own
 // frequency: there is nothing to tune without it.
@@ -388,6 +414,7 @@ static const ui_item_t display_options_items[] = {
     {TEXT_CALLER_PLACE, ICONS_COUNT, UI_ITEM_CUSTOM, &caller_place, NULL},
     {TEXT_P25_ID_LOOKUP, ICONS_COUNT, UI_ITEM_CUSTOM, &p25_lookup, NULL},
     {TEXT_SHOW_RECENT_CALLERS, ICONS_COUNT, UI_ITEM_CUSTOM, &recent_callers, NULL},
+    {TEXT_SHOW_DISTANCE, ICONS_COUNT, UI_ITEM_CUSTOM, &show_distance, NULL},
     {TEXT_HIDE_FREQUENCY, ICONS_COUNT, UI_ITEM_CUSTOM, &hide_frequency, NULL},
     {TEXT_STYLE, ICONS_COUNT, UI_ITEM_CUSTOM, &style, NULL},
     {TEXT_FONT_SIZE, ICONS_COUNT, UI_ITEM_CUSTOM, &font_size, NULL},
@@ -438,6 +465,7 @@ static const ui_item_t options_items[] = {
     {TEXT_CALIBRATION, ICONS_WRENCH, UI_ITEM_SCREEN, &calibration_screen, NULL},
     {TEXT_FREQ_CAL, ICONS_WRENCH, UI_ITEM_SCREEN, &freq_cal_screen, (void *)1},
     {TEXT_APRS_OPTIONS, ICONS_LOCATION, UI_ITEM_LIST, &aprs_options, NULL},
+    {TEXT_APRS_SATELLITE, ICONS_LOCATION, UI_ITEM_LIST, &aprs_satellite_options, NULL},
 };
 
 static const ui_list_t options = {
@@ -465,28 +493,71 @@ static bool main_menu_keys(const ui_event_t *ev)
     return false;
 }
 
-static const ui_item_t main_menu_items[] = {
-    {TEXT_ZONE, ICONS_ZONE, UI_ITEM_SCREEN, &pick_list_screen, (void *)&zone_list},
-    {TEXT_CONTACTS, ICONS_TALKGROUP, UI_ITEM_LIST, &contacts_menu, NULL},
-    {TEXT_RSSI, ICONS_SIGNAL, UI_ITEM_SCREEN, &rssi_screen, NULL},
-    {TEXT_FM_RADIO, ICONS_FM_RADIO, UI_ITEM_SCREEN, &fm_radio_screen, NULL},
-    {TEXT_FIRMWARE_INFO, ICONS_INFO, UI_ITEM_SCREEN, &firmware_info_screen, NULL},
-    {TEXT_SMS, ICONS_MAIL, UI_ITEM_CUSTOM, &sms_menu_entry, NULL},
-    {TEXT_OPTIONS, ICONS_SETTINGS, UI_ITEM_LIST, &options, NULL},
-    {TEXT_LAST_HEARD, ICONS_HISTORY, UI_ITEM_SCREEN, &last_heard_screen, NULL},
-    {TEXT_RADIO_INFO, ICONS_RADIO_INFO, UI_ITEM_SCREEN, &radio_info_screen, NULL},
-    {TEXT_SATELLITE, ICONS_SATELLITE, UI_ITEM_SCREEN, &satellite_screen, NULL},
-    {TEXT_GPS, ICONS_LOCATION, UI_ITEM_SCREEN, &gps_screen, NULL},
-    {TEXT_SCAN_LOCKOUTS, ICONS_SCAN, UI_ITEM_SCREEN, &pick_list_screen, (void *)&lockouts_list},
-    // OWN, at the END on purpose: the quick keys below point into this table by index (main_menu_items[n]).
-    // Own texts (also in Spanish): tools/text/languages/en.json and es.json, regenerated with tools/text/gen_text.py
-    {TEXT_DIAG, ICONS_DIAG, UI_ITEM_SCREEN, &diag_screen, NULL},
-    {TEXT_SPECTRUM, ICONS_SPECTRUM, UI_ITEM_SCREEN, &spectrum_screen, NULL},
-    {TEXT_FREQ_SCAN, ICONS_COPY, UI_ITEM_SCREEN, &freq_scan_screen, NULL},
-    {TEXT_COMPASS, ICONS_COMPASS, UI_ITEM_SCREEN, &compass_screen, NULL},
-    {TEXT_TEAM, ICONS_TEAM, UI_ITEM_SCREEN, &team_screen, NULL},
-    {TEXT_SEEK, ICONS_SEEK, UI_ITEM_SCREEN, &seek_screen, NULL},
-    {TEXT_TRACK, ICONS_ROUTE, UI_ITEM_SCREEN, &track_screen, NULL},
+// The main menu, the ones used most first (a page: 7 rows); the quick keys find them by these names
+enum {
+    MAIN_ZONE,
+    MAIN_CONTACTS,
+    MAIN_LAST_HEARD,
+    MAIN_SMS,
+    MAIN_OPTIONS,
+    MAIN_RSSI,
+    MAIN_FREQ_DETECT,
+    MAIN_FM_RADIO,
+    MAIN_GPS,
+    MAIN_SATELLITE,
+#ifndef OPENDMR_SIN_SSTV
+    MAIN_SSTV,
+#endif
+    MAIN_RADIO_INFO,
+    MAIN_FIRMWARE_INFO,
+    MAIN_SCAN_LOCKOUTS,
+    // OWN, at the END on purpose: the quick keys above point into this table by index (main_menu_items[n]), and
+    // these are not among them. Own texts (also in Spanish): tools/text/languages/en.json and es.json, regenerated
+    // with tools/text/gen_text.py
+    MAIN_OWN_DIAG,
+    MAIN_OWN_SPECTRUM,
+    MAIN_OWN_DATA_RX,
+    MAIN_OWN_FREQ_SCAN,
+    MAIN_OWN_COMPASS,
+    MAIN_OWN_TEAM,
+    MAIN_OWN_SEEK,
+    MAIN_OWN_TRACK,
+    MAIN_OWN_P25_RXONLY,
+#ifndef OPENDMR_SIN_JUEGOS
+    MAIN_OWN_GAMES,
+#endif
+    MAIN_ITEMS
+};
+
+static const ui_item_t main_menu_items[MAIN_ITEMS] = {
+    [MAIN_ZONE] = {TEXT_ZONE, ICONS_ZONE, UI_ITEM_SCREEN, &pick_list_screen, (void *)&zone_list},
+    [MAIN_CONTACTS] = {TEXT_CONTACTS, ICONS_TALKGROUP, UI_ITEM_LIST, &contacts_menu, NULL},
+    [MAIN_LAST_HEARD] = {TEXT_LAST_HEARD, ICONS_HISTORY, UI_ITEM_SCREEN, &last_heard_screen, NULL},
+    [MAIN_SMS] = {TEXT_SMS, ICONS_MAIL, UI_ITEM_CUSTOM, &sms_menu_entry, NULL},
+    [MAIN_OPTIONS] = {TEXT_OPTIONS, ICONS_SETTINGS, UI_ITEM_LIST, &options, NULL},
+    [MAIN_RSSI] = {TEXT_RSSI, ICONS_SIGNAL, UI_ITEM_SCREEN, &rssi_screen, NULL},
+    [MAIN_FREQ_DETECT] = {TEXT_FREQ_DETECT, ICONS_SCAN, UI_ITEM_SCREEN, &detect_screen, (void *)1},
+    [MAIN_FM_RADIO] = {TEXT_FM_RADIO, ICONS_FM_RADIO, UI_ITEM_SCREEN, &fm_radio_screen, NULL},
+    [MAIN_GPS] = {TEXT_GPS, ICONS_LOCATION, UI_ITEM_SCREEN, &gps_screen, NULL},
+    [MAIN_SATELLITE] = {TEXT_SATELLITE, ICONS_SATELLITE, UI_ITEM_SCREEN, &satellite_screen, NULL},
+#ifndef OPENDMR_SIN_SSTV
+    [MAIN_SSTV] = {TEXT_SSTV, ICONS_IMAGE, UI_ITEM_SCREEN, &sstv_screen, NULL},
+#endif
+    [MAIN_RADIO_INFO] = {TEXT_RADIO_INFO, ICONS_RADIO_INFO, UI_ITEM_SCREEN, &radio_info_screen, NULL},
+    [MAIN_FIRMWARE_INFO] = {TEXT_FIRMWARE_INFO, ICONS_INFO, UI_ITEM_SCREEN, &firmware_info_screen, NULL},
+    [MAIN_SCAN_LOCKOUTS] = {TEXT_SCAN_LOCKOUTS, ICONS_SCAN, UI_ITEM_SCREEN, &pick_list_screen, (void *)&lockouts_list},
+    [MAIN_OWN_DIAG] = {TEXT_DIAG, ICONS_DIAG, UI_ITEM_SCREEN, &diag_screen, NULL},
+    [MAIN_OWN_SPECTRUM] = {TEXT_SPECTRUM, ICONS_SPECTRUM, UI_ITEM_SCREEN, &spectrum_screen, NULL},
+    [MAIN_OWN_DATA_RX] = {TEXT_DATA_RX, ICONS_SPECTRUM, UI_ITEM_SCREEN, &data_screen, NULL},
+    [MAIN_OWN_FREQ_SCAN] = {TEXT_FREQ_SCAN, ICONS_COPY, UI_ITEM_SCREEN, &freq_scan_screen, NULL},
+    [MAIN_OWN_COMPASS] = {TEXT_COMPASS, ICONS_COMPASS, UI_ITEM_SCREEN, &compass_screen, NULL},
+    [MAIN_OWN_TEAM] = {TEXT_TEAM, ICONS_TEAM, UI_ITEM_SCREEN, &team_screen, NULL},
+    [MAIN_OWN_SEEK] = {TEXT_SEEK, ICONS_SEEK, UI_ITEM_SCREEN, &seek_screen, NULL},
+    [MAIN_OWN_TRACK] = {TEXT_TRACK, ICONS_ROUTE, UI_ITEM_SCREEN, &track_screen, NULL},
+    [MAIN_OWN_P25_RXONLY] = {TEXT_P25_RXONLY_LIST, ICONS_SCAN, UI_ITEM_SCREEN, &pick_list_screen, (void *)&p25_rxonly_list},
+#ifndef OPENDMR_SIN_JUEGOS
+    [MAIN_OWN_GAMES] = {TEXT_GAMES, ICONS_GAMES, UI_ITEM_LIST, &games_menu, NULL},
+#endif
 };
 
 const ui_list_t main_menu = {
@@ -505,11 +576,16 @@ static const struct {
     uint8_t menu;
     const ui_item_t *item;
 } quick_menus[] = {
-    {1, &main_menu_items[1]},  {2, &main_menu_items[0]},  {3, &main_menu_items[8]},  {4, &main_menu_items[2]},
-    {5, &main_menu_items[7]},  {6, &main_menu_items[6]},  {7, &options_items[0]},    {8, &options_items[1]},
-    {9, &options_items[2]},    {10, &options_items[3]},   {11, &main_menu_items[9]}, {12, &main_menu_items[10]},
-    {19, &options_items[6]},   {23, &channel_details_item}, {24, &main_menu_items[4]},
-    {25, &options_items[8]},   {26, &main_menu_items[3]}, // 20, the theme: not here (the design's colours)
+    // OWN: by name (MAIN_x), not by a raw number, since the SSTV merge reordered main_menu_items (the main menu's
+    // own order changed; these keys must still reach the same screen as before)
+    {1, &main_menu_items[MAIN_CONTACTS]},    {2, &main_menu_items[MAIN_ZONE]},
+    {3, &main_menu_items[MAIN_RADIO_INFO]},  {4, &main_menu_items[MAIN_RSSI]},
+    {5, &main_menu_items[MAIN_LAST_HEARD]},  {6, &main_menu_items[MAIN_OPTIONS]},
+    {7, &options_items[0]},    {8, &options_items[1]},
+    {9, &options_items[2]},    {10, &options_items[3]},
+    {11, &main_menu_items[MAIN_SATELLITE]},  {12, &main_menu_items[MAIN_GPS]},
+    {19, &options_items[6]},   {23, &channel_details_item}, {24, &main_menu_items[MAIN_FIRMWARE_INFO]},
+    {25, &options_items[8]},   {26, &main_menu_items[MAIN_FM_RADIO]}, // 20, the theme: not here (the design's colours)
 };
 
 const ui_item_t *menus_quick_item(int menu)

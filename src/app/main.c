@@ -50,7 +50,11 @@
 #include "fm_radio.h"
 #include "radio.h"
 #include "gps.h"
+#include "aprs_path.h"
+#include "aprs_msg.h"
 #include "rx_capture.h"
+#include "sstv_rx.h"
+#include "sstv_tx.h"
 #include "sound.h"
 #include "flash.h"
 #include "systime.h"
@@ -76,11 +80,15 @@
 #include "pin_screen.h"
 #include "lock_screen.h"
 #include "boot_screen.h"
+#include "austral_screen.h"
 #include "scan.h"
 #include "cli.h"
 #include "sms.h"
 #include "sms_screen.h"
 #include "p25_lockouts.h"
+#include "p25_adp.h"
+#include "p25_rxonly.h"
+#include "fwdata.h"
 
 volatile unsigned long freertos_assert_line = 0;
 
@@ -90,7 +98,7 @@ static bool screen_hooks(const ui_event_t *ev)
     cli_ui_event(ev); // the command line's "set vfo=" and "dual on|off" (cli_ui.c)
     language_poll(); // languages or fonts written by the CPS
     if ((ev->type == UI_EVENT_DATA) && (ev->what & (UI_DATA_TIME | UI_DATA_GPS)) &&
-        (ui_top_screen() != &boot_screen)) {
+        (ui_top_screen() != &boot_screen) && (ui_top_screen() != &austral_screen)) {
         display_theme_apply(); // the auto theme: light by day, dark at night
     }
     return (!security_secured() && hotspot_screen_hook(ev)) || cps_screen_hook(ev) || fm_radio_hook(ev);
@@ -104,9 +112,12 @@ int main(void)
     leds_init();
 
     flash_init();
+    fwdata_check(); // the overlays and the accented letters in the data flash: this build's?
     debug_log_init();
     security_load();
     extra_options_load();
+    aprs_path_load();
+    aprs_msg_init();
     sms_init();
     panel_init();
     theme_init();
@@ -119,6 +130,8 @@ int main(void)
     display_light_start();
     codeplug_init();
     p25_lockouts_load();
+    p25_adp_load();
+    p25_rxonly_load();
     dmr_ids_init();
     const ui_screen_t *lock = lock_screen_start();
     keymap_load();
@@ -141,6 +154,8 @@ int main(void)
     radio_start();
     gps_start();
     rx_capture_start(); // debug: the received AMBE frames to the flash
+    sstv_rx_init();     // the SSTV receiver's flash writer
+    sstv_tx_init();     // the SSTV sender
     sound_start();
     sound_play_boot();
     display_theme_apply(); // the settings and the clock read
@@ -154,9 +169,10 @@ int main(void)
     if (on_top == &fm_radio_screen) {
         scan_on_boot_cancel(); // the FM radio kept on: no scan behind it, nor when a call takes it home
     }
+    austral_screen_set_next(on_top); // shown once the Austral splash ends
     ui_start(
         ((settings_valid() && (settings.initial_menu_number == VFO_SCREEN_MENU_VFO)) ? &vfo_screen : &channel_screen),
-        on_top);
+        &austral_screen);
     if (!trx_locked()) { // the RF chip's values didn't lock: say so, with what was read (no transmitting)
         char detail[UI_NOTICE_TEXT_MAX + 1];
         uint16_t rf_id, rf_3d;

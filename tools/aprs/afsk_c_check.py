@@ -22,7 +22,8 @@ def build(gcc, out):
     src = os.path.join(ROOT, 'src', 'services')
     env = dict(os.environ, PATH=os.path.dirname(gcc) + os.pathsep + os.environ['PATH'])
     subprocess.check_call([gcc, '-O2', '-Wall', '-Wextra', '-I', src, '-o', out,
-                           os.path.join(HERE, 'c', 'aprs_demod_pc.c'), os.path.join(src, 'aprs_demod.c')], env=env)
+                           os.path.join(HERE, 'c', 'aprs_demod_pc.c'), os.path.join(src, 'aprs_demod.c'),
+                           os.path.join(src, 'ax25.c'), os.path.join(src, 'hdlc.c')], env=env) # ax25_decode (Fase 1)
 
 
 def run(exe, x):

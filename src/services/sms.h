@@ -53,7 +53,7 @@
 #define SMS_CHARS        140        // characters (UTF-16 units) of a message sent at most
 
 enum { SMS_INBOX = 0, SMS_OUTBOX = 1 };
-enum { SMS_MODE_DMR = 0, SMS_MODE_M17 = 1 };
+enum { SMS_MODE_DMR = 0, SMS_MODE_M17 = 1, SMS_MODE_APRS = 2 };
 enum { SMS_SENDING = 0, SMS_SENT = 1, SMS_DELIVERED = 2, SMS_FAILED = 3 };
 #define SMS_USED   0xA5 // sms_t.used of a message (0xFF free, 0x00 deleted)
 #define SMS_UNREAD 0xFF // sms_t.unread (0x00 read): cleared without an erase
@@ -94,6 +94,9 @@ bool sms_preset(int index, char *out, int size);
 // From the receivers' tasks: a DMR packet whole (its CRCs right; ts its timeslot), an M17 text
 void sms_dmr_packet(int ts, const dmr_data_rx_t *p);
 void sms_m17_text(const char *src, const char *dst, const char *text);
+// An APRS text message received (aprs_msg.c, over AFSK): stored as SMS_MODE_APRS in the same inbox, so it reads,
+// replies and deletes like the DMR / M17 ones. Queued for sms_tick() (the input task), as the others
+void sms_aprs_text(const char *from, const char *text);
 
 // The input task's (input.c): the messages received stored and shown, the acknowledgements sent, the sending followed
 void sms_tick(void);

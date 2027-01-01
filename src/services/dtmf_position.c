@@ -2,7 +2,7 @@
  * OWN CODE (not from the upstream OpenDMR project). Built on OpenDMR (Copyright (C) 2026 Junqiang Shi,
  * VA3BPF / BG8AM) and used under its licence: non-commercial use only, see LICENSE.
  *
- * Service: sharing a GPS position by DTMF, over a plain analog FM channel, no APRS/AX.25 involved (the author's
+ * Service: sharing a GPS position by DTMF, over a plain analog FM channel, no APRS/AX.25 involved (Javier's
  * colleagues have the same DM-32UV but no amateur licence, which APRS on this firmware would need). Two halves:
  *
  * Encoding (TX side, tx_screen_send_dtmf() already does the sending): our own position (position_own(), 1/100000
@@ -31,7 +31,7 @@
  *   - whether the FM audio path afrx taps is already de-emphasised/filtered enough for 8 tones 697-1633 Hz to come
  *     through cleanly, same open question any DTMF-over-FM design has;
  *   - this and the APRS receiver both want the shared afrx slot on an FM channel; dtmf_rx_update() below simply
- *     yields to APRS if it is already running — fine for the author's case (his colleagues' channels don't run APRS
+ *     yields to APRS if it is already running — fine for Javier's case (his colleagues' channels don't run APRS
  *     anyway), but a channel that wants both at once only gets APRS today.
  */
 
@@ -51,6 +51,10 @@
 #include "widgets.h"
 #include "last_heard.h"
 #include "codeplug.h"
+#include "custom_data.h"
+#include "extra_options.h"
+#include "systime.h"
+#include "radio.h"
 #include "dtmf_position.h"
 
 #define DTMF_POSITION_BANNER_MS 10000 // APRS_HEARD_BANNER_MS (aprs_heard.c): the same length seems reasonable here
@@ -120,6 +124,56 @@ bool dtmf_position_send(uint8_t sender_id)
         return false;
     }
     return tx_screen_send_dtmf(code);
+}
+
+/* ---- How it sends on its own: never, before/after the PTT, or every so many minutes ---- */
+
+const uint16_t dtmf_position_auto_minutes[DTMF_POSITION_AUTO_MODES - 3] = {1, 2, 5, 10, 30};
+
+uint8_t dtmf_position_auto_mode(void)
+{
+    uint8_t mode = DTMF_POSITION_AUTO_OFF;
+
+    if (!custom_data_read(CUSTOM_DATA_TYPE_DTMF_POSITION_AUTO, &mode, sizeof(mode)) || (mode >= DTMF_POSITION_AUTO_MODES)) {
+        return DTMF_POSITION_AUTO_OFF;
+    }
+    return mode;
+}
+
+void dtmf_position_set_auto_mode(uint8_t mode)
+{
+    if (mode < DTMF_POSITION_AUTO_MODES) {
+        (void)custom_data_write(CUSTOM_DATA_TYPE_DTMF_POSITION_AUTO, &mode, sizeof(mode));
+    }
+}
+
+static uint32_t auto_last_ms; // the last interval send; Before/After never read this, tx_screen.c sends those itself
+static volatile bool after_ptt_asked; // DTMF_POSITION_AUTO_AFTER, set by tx_screen.c the moment the PTT is let go
+
+void dtmf_position_after_ptt(void)
+{
+    after_ptt_asked = true;
+}
+
+void dtmf_position_auto_tick(void)
+{
+    uint8_t mode = dtmf_position_auto_mode();
+    uint32_t interval_ms;
+
+    if (after_ptt_asked && !radio_is_transmitting()) {
+        after_ptt_asked = false;
+        (void)dtmf_position_send(extra_options_dtmf_sender_id());
+    }
+    if ((mode < 3) || radio_is_transmitting()) {
+        return; // Off, Before or After: nothing more to do here (After was handled just above, if it was due)
+    }
+    interval_ms = (uint32_t)dtmf_position_auto_minutes[mode - 3] * 60000UL;
+    if ((systime_get_ms() - auto_last_ms) < interval_ms) {
+        return;
+    }
+    if (dtmf_position_send(extra_options_dtmf_sender_id())) {
+        auto_last_ms = systime_get_ms();
+    }
 }
 
 /* ---- Decoding: the Goertzel tone detector ---- */

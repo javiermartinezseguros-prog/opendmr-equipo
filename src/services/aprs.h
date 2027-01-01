@@ -30,6 +30,7 @@
 #define DM32_APRS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "codeplug.h"
 
@@ -67,6 +68,10 @@ void aprs_after_ptt(void); // a transmission of the PTT ended (the PTT mode)
 // satellite's APRS uplink, Doppler corrected); in any beaconing mode. An error tone when there is no configuration of
 // that name, no position, or the radio refused it
 void aprs_send_satellite(const char *name);
+// The APRS satellite menu's manual beacon: a position frame through the satellite alias (ARISS/APRSAT, the menu's
+// choice) on the menu's ISS frequency (145.825 / 437.825 MHz, aprs_path.c), with the channel's configuration. One
+// hop only, never the terrestrial paths. Manual only: no periodic beacon is sent to a satellite.
+void aprs_send_satellite_manual(void);
 // The APRS configuration named name (as the satellite screen names them): its index 1 .., 0 none; *config filled
 int aprs_config_find(const char *name, codeplug_aprs_config_t *config);
 // call ("BG8AM-9") is the one this radio's beacons go out with (its name, the configuration's SSID)
@@ -74,6 +79,20 @@ bool aprs_is_own(const char *call);
 // The frequency a configuration's beacons go on (10 Hz), 0: the channel's own
 uint32_t aprs_config_frequency(const codeplug_aprs_config_t *c);
 bool aprs_is_sending(void); // a beacon asked or with the radio task (the satellite screen doesn't retune meanwhile)
+
+// Generic APRS TX (messages, ACKs, status): builds an AX.25 UI frame with the given info field (":ADDRESSEE:text",
+// ":ADDRESSEE:ack12345", ">status"), resolves the path per channel/satellite, sends it on the config freq or FM
+// channel. Does NOT require beaconing mode ON or enabled (manual TX / ACK), but DOES require a valid callsign.
+// Returns true if queued to the radio task.
+bool aprs_send_info(const char *info);
+
+// True if the given call (with or without SSID) matches this radio's call (base call match, as APRS convention).
+bool aprs_is_addressed_to_me(const char *call);
+
+// True if this radio has a valid callsign configured (name in codeplug is a callsign).
+bool aprs_has_own_call(void);
+// The radio's own APRS callsign (base call and the configuration's SSID when there is one), false: none configured
+bool aprs_own_call(char *out, size_t size);
 
 // The cable command line (app/cli.c) reports why a manual beacon was or was not sent. Bits of flags: 0 enabled,
 // 1 the channel has an APRS configuration, 2 a usable position, 3 an LRRP is with the DMR engine, 4 it was queued,

@@ -12,11 +12,13 @@
     const filas = [];
     let fila = [], campo = '', comillas = false;
     const t = texto.replace(/^﻿/, '');
-    const sep = t.split('\n')[0].includes(';') && !t.split('\n')[0].includes(',') ? ';' : ',';
+    const primera = t.split('\n')[0];
+    const sep = primera.includes('\t') && !primera.includes(',') ? '\t'
+      : primera.includes(';') && !primera.includes(',') ? ';' : ',';
     for (let i = 0; i < t.length; i++) {
       const c = t[i];
       if (comillas) { if (c === '"' && t[i + 1] === '"') { campo += '"'; i++; } else if (c === '"') comillas = false; else campo += c; }
-      else if (c === '"') comillas = true;
+      else if (c === '"' && campo === '') comillas = true;  // solo cuenta como comilla de verdad al principio del campo: una " suelta en medio (como en 31°21´56"S) es parte del dato
       else if (c === sep) { fila.push(campo); campo = ''; }
       else if (c === '\n') { fila.push(campo); filas.push(fila); fila = []; campo = ''; }
       else if (c !== '\r') campo += c;

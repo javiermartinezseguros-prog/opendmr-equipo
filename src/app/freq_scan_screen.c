@@ -3,7 +3,7 @@
  * VA3BPF / BG8AM) and used under its licence: non-commercial use only, see LICENSE.
  *
  * Screen: band + subtone finder, "Copiar frecuencia" (TEXT_FREQ_SCAN) on the radio — Baofeng's own name (Frequency
- * Copy) for the same idea, on clones with real wideband hardware. the author's request: a button to find what
+ * Copy) for the same idea, on clones with real wideband hardware. Javier's request: a button to find what
  * frequency (VHF or UHF, analog FM) another radio is transmitting with, whether it uses a CTCSS/DCS subtone and
  * which, then save that into a new channel or load it straight into the VFO to answer on it.
  *
@@ -16,12 +16,12 @@
  * itself. A key press during either sweep stops it where it is (as the VFO's tone scan does); SK1/SK2 move to the
  * next step. Saving mirrors quick_menu.c's "VFO --> New Chan" (codeplug_write_new_channel(), a free channel number,
  * named "Nuevo canal N") and "Channel --> VFO" (a straight copy into vfo_screen_vfo(), kept out of the name field,
- * then vfo_screen_save() + vfo_screen_show()) — except the new channel here is never added to a zone: the author can do
+ * then vfo_screen_save() + vfo_screen_show()) — except the new channel here is never added to a zone: Javier can do
  * that afterwards from "Add to Zone" like any other channel, to avoid duplicating that logic here.
  *
  * Not tried on the radio yet (14/12/2026): the chip search and the tone reading.
  *
- * OWN (10/12/2026): narrowing the sweep. the author's complaint, after using this for real: covering the whole VHF
+ * OWN (10/12/2026): narrowing the sweep. Javier's complaint, after using this for real: covering the whole VHF
  * (137-180 MHz) or, worse, the whole UHF (280-520 MHz, far wider than any one radio actually uses) 25 kHz at a time
  * takes minutes, like a "Baofeng V17 Pro"-style frequency copy never would. Typing a frequency at ST_PICK_BAND
  * (set_center(), same digit_entry_t the VFO screen uses for its own frequency entry) now sets a center the sweep
@@ -608,7 +608,7 @@ static bool handle(const ui_event_t *ev)
                 start_band_scan();
             } else if (state == ST_CAPTURED) {
                 // A found P25 control channel keeps RX_ONLY: nothing here transmits on someone else's trunked
-                // system (channel_details.c still lets the author turn that off by hand, on purpose)
+                // system (channel_details.c still lets Javier turn that off by hand, on purpose)
                 if (!p25_found) {
                     channel.flag4 &= (uint8_t)~CODEPLUG_FLAG4_RX_ONLY;
                 }

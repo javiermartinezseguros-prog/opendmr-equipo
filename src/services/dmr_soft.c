@@ -87,6 +87,7 @@
 #include "dmr_data.h"
 #include "lrrp.h"
 #include "sms.h"
+#include "t3_listen.h" // OWN
 
 #define PCM_FRAMES    16  // 320 ms of decoded voice
 #define PLAY_START    3   // frames queued before the playback starts (they come 3 at a time every 60 ms, the
@@ -425,6 +426,31 @@ static void log_burst(const dmr_burst_t *b, int ts)
     dmr_soft_burst_log_n++;
 }
 
+// OWN: Tier III listening (t3_listen.c): what each burst was, before any filter
+static void t3_feed(int ts, const dmr_burst_t *b)
+{
+    uint8_t cc = (uint8_t)trxGetDMRColourCode();
+    uint8_t dt;
+    uint8_t info[12];
+
+    if (DMR_SYNC_IS_DATA(b->sync)) {
+        uint8_t slot_cc;
+
+        if (!dmr_slot_type(b->bits, &slot_cc, &dt)) {
+            return;
+        }
+        if ((dt == DMR_DT_CSBK) || (dt == 4) || (dt == 5)) { // a CSBK, a multi block control header / continuation
+            if (dmr_bptc196(b->bits, info)) {
+                t3_listen_burst((uint8_t)(ts + 1), dt, slot_cc, info);
+            }
+        } else {
+            t3_listen_burst((uint8_t)(ts + 1), dt, slot_cc, NULL);
+        }
+    } else if (DMR_SYNC_IS_VOICE(b->sync) || (slots[ts].pos >= 0)) {
+        t3_listen_burst((uint8_t)(ts + 1), 0xFF, cc, NULL);
+    }
+}
+
 static void on_burst(void *ctx, const dmr_burst_t *b)
 {
     (void)ctx;
@@ -456,6 +482,12 @@ static void on_burst(void *ctx, const dmr_burst_t *b)
         if (DMR_SYNC_IS_DATA(b->sync) && dmr_slot_type(b->bits, &cc, &dt) && (cc == trxGetDMRColourCode())) {
             dl.cc_ok = now;
             dl.cc_seen = true;
+        }
+    }
+    if (t3_listen_active()) { // OWN: following a call: only its timeslot
+        t3_feed(ts, b);
+        if ((t3_listen_slot() != 0) && ((ts + 1) != t3_listen_slot())) {
+            return;
         }
     }
     if (!ts_ok(ts)) {

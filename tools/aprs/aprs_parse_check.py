@@ -84,12 +84,13 @@ def cases():
     out.append((frame('BG8AM', 'APRS', b'>On air 438.500'), ('BG8AM', 0, 0, '..', 'On air 438.500')))
     out.append((frame('BG8AM', 'APRS', b'>092345zNet tonight'), ('BG8AM', 0, 0, '..', 'Net tonight')))
     zh = ('测试' * 20).encode()
-    out.append((frame('BG8AM', 'APRS', b'>' + zh), ('BG8AM', 0, 0, '..', '测试' * 7 + '测')))
-    # a message (its id dropped); an ack, telemetry, an object, too short: not kept
+    out.append((frame('BG8AM', 'APRS', b'>' + zh), ('BG8AM', 0, 0, '..', '测试' * 11))) # APRS_TEXT_MAX 68 bytes
+    # a message (its id dropped); an ack, a telemetry definition, an object: kept (with their fields)
     out.append((frame('BG8AM', 'APRS', b':VA3BPF   :Hello there{12'), ('BG8AM', 0, 0, '..', 'Hello there')))
-    out.append((frame('BG8AM', 'APRS', b':VA3BPF   :ack12'), None))
-    out.append((frame('BG8AM', 'APRS', b':BG8AM    :PARM.Volts'), None))
-    out.append((frame('BG8AM', 'APRS', b';LEADER   *092345z4903.50N/07201.75W>'), None))
+    out.append((frame('BG8AM', 'APRS', b':VA3BPF   :ack12'), ('BG8AM', 0, 0, '..', 'ack12')))
+    out.append((frame('BG8AM', 'APRS', b':BG8AM    :PARM.Volts'), ('BG8AM', 0, 0, '..', 'PARM.Volts')))
+    out.append((frame('BG8AM', 'APRS', b';LEADER   *092345z4903.50N/07201.75W>'),
+                ('BG8AM', 49058333, -72029167, '/>', '')))
     out.append((frame('BG8AM', 'APRS', b':VA3'), None))
     out.append((b'\x00' * 10, None))
     return out
@@ -103,7 +104,8 @@ def main():
     exe = os.path.join(tempfile.gettempdir(), 'aprs_parse_pc.exe')
     env = dict(os.environ, PATH=os.path.dirname(a.gcc) + os.pathsep + os.environ['PATH'])
     subprocess.check_call([a.gcc, '-O2', '-Wall', '-Wextra', '-I', src, '-o', exe,
-                           os.path.join(HERE, 'c', 'aprs_parse_pc.c'), os.path.join(src, 'aprs_parse.c')], env=env)
+                           os.path.join(HERE, 'c', 'aprs_parse_pc.c'), os.path.join(src, 'aprs_parse.c'),
+                           os.path.join(src, 'ax25.c')], env=env) # ax25_from_tnc2/addr_format (third-party)
     cs = cases()
     r = subprocess.run([exe], input=''.join(f.hex() + '\n' for f, _ in cs).encode(), capture_output=True, check=True)
     ok = 0

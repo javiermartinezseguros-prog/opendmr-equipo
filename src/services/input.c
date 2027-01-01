@@ -243,6 +243,7 @@ static void input_task(void *arg)
         aprs_tick();
         aprs_heard_tick();
         dtmf_position_tick(); // OWN: the positions heard by DTMF (was never called: nothing was shown)
+        dtmf_position_auto_tick(); // OWN: our own position, every so many minutes if that is how it is set
         track_tick();         // OWN: the route walked
         sms_tick();
         systime_app_passes++; // alive, for the monitor (systime.c)

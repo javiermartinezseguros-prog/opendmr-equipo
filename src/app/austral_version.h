@@ -26,19 +26,20 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifndef DM32_QUICK_MENU_H
-#define DM32_QUICK_MENU_H
+/*
+ * Austral: this fork's own brand, shown on austral_screen.c's splash at every power-on (name, version, codename).
+ * The same brand, same design, also on the UV-32 (~/Proyectos/uv32-propio) - but never the same CODENAME as that
+ * firmware's current one, even when the numbers happen to match: they're two different firmwares, versioned apart.
+ * Bump MAJOR/MINOR for each release; give CODENAME a new bird's name only for one big enough to earn it.
+ */
 
-#include <stdbool.h>
-#include "ui.h"
+#ifndef AUSTRAL_VERSION_H
+#define AUSTRAL_VERSION_H
 
-// The quick menus (docs/ui-design.md 5.7), the left key held on the channel and VFO screens
-void quick_menu_open_channel(void);
-void quick_menu_open_vfo(void);
+#define AUSTRAL_NAME           "AUSTRAL"
+#define AUSTRAL_VERSION_MAJOR  1
+#define AUSTRAL_VERSION_MINOR  0
+#define AUSTRAL_CODENAME       "Cóndor"
+#define AUSTRAL_CODENAME_SLUG  "condor" /* lowercase, no accents: the Makefile's austral-*.bin file name */
 
-// Talkaround of the channel screen (not kept over power off, as the main firmware's uiDataGlobal.talkaround)
-bool quick_menu_talkaround(void);
-// The quick menu on top as "name=value" lines (the command line, app/cli.c); false: another screen on top
-bool quick_menu_describe(char *out, size_t size);
-
-#endif
+#endif /* AUSTRAL_VERSION_H */

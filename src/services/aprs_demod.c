@@ -33,6 +33,7 @@
 #include <string.h>
 
 #include "aprs_demod.h"
+#include "ax25.h"
 
 #define TABLE 40                // 8000 / 40 = 200 Hz steps: 1200 Hz 6 a sample, 2200 Hz 11
 #define MARK_STEP 6
@@ -91,6 +92,12 @@ static void frame_end(aprs_demod *d, aprs_slicer *s)
     d->last_fcs = fcs;
     d->last_n = d->n;
     d->frames++;
+    ax25_frame_t frame;
+    if (ax25_decode(s->frame, bytes - 2, &frame)) {
+        d->ax25_ok++;
+    } else {
+        d->ax25_bad++;
+    }
     if (d->cb) {
         d->cb(d->ctx, s->frame, bytes - 2);
     }

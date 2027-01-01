@@ -41,7 +41,11 @@ extern const ui_screen_t number_entry_screen; // arg: one of these
 #define NUMBER_ENTRY_DTMF      ((void *)3) // FM: a DTMF code (the digits, * and #), sent with the left key
 #define NUMBER_ENTRY_NXDN_ID   ((void *)4) // the own NXDN ID only (1 - 65535; 0: not set, the DMR ID's)
 #define NUMBER_ENTRY_APRS_GATEWAY ((void *)5) // the APRS-over-DMR gateway (24 bit DMR ID only)
+// OWN: the own P25 unit ID only (p25_unit_id.h, 1 - 0xFFFFFE; 0: not set, the DMR ID's). "SISTEMA" -> "Registrarse"
+#define NUMBER_ENTRY_P25_UNIT_ID ((void *)8)
 #define NUMBER_ENTRY_YSF_ROOM     ((void *)7) // YSF: a DTMF room command (# + 5 digits), sent to the hotspot
+// OWN: the own P25 WACN only (p25_wacn.h, 1 - 0xFFFFE; 0: not set, identity only). "SISTEMA" -> "Registrarse"
+#define NUMBER_ENTRY_P25_WACN ((void *)9)
 
 // YSF: the DG-ID (0 - 99) of the home screen's channel or VFO, # there. Shown with the current one; set() takes the new
 void number_entry_open_dgid(uint8_t current, void (*set)(uint8_t dgid));

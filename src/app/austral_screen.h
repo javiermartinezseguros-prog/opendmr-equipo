@@ -26,15 +26,21 @@
  * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
  */
 
-#ifndef DM32_CONFIG_SNAPSHOT_H
-#define DM32_CONFIG_SNAPSHOT_H
+/*
+ * OpenDMR, screen: Austral's brand splash (austral_screen.c). Shown first at every power-on, ahead of the PIN
+ * screen, the lock screen or anything else on_top would have been: main.c gives it that screen as its "next" before
+ * ui_start(), and it shows itself there once its timer (or a key) ends the splash.
+ */
 
-// The menus' OK / Cancel: a copy of everything the settings menus change (the settings, the transmit tones, our extra
-// options, the language, the theme, the PINs on or off, the menus' places kept), taken before the first change in a
-// list and put back on Cancel or at the power off before OK (list.c, through ui_list_settings_*)
-void config_snapshot_init(void); // sets the list hooks, registers the power off restore
-void config_snapshot_take(void);
-void config_snapshot_restore(void); // put back, saved, applied (backlight, theme, language, GPS)
-void config_snapshot_drop(void);    // OK: the changes stay
+#ifndef AUSTRAL_SCREEN_H
+#define AUSTRAL_SCREEN_H
 
-#endif
+#include "ui.h"
+
+// What to show once the splash is done, in place of ui_start()'s on_top: NULL, straight to the home screen.
+// Call before ui_start().
+void austral_screen_set_next(const ui_screen_t *next);
+
+extern const ui_screen_t austral_screen;
+
+#endif /* AUSTRAL_SCREEN_H */

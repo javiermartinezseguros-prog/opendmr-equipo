@@ -123,6 +123,9 @@ static void enter(void *arg)
             select_index(CARDS);
         }
     }
+    if (arg) {
+        confirming = (int)(uintptr_t)arg; // OWN: already on this action's "sure?" (KEYMAP_VFO_TO_NEW_CHANNEL)
+    }
 }
 
 static void leave(void)

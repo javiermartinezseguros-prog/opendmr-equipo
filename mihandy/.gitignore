@@ -1,0 +1,6 @@
+# datos de radios: nunca al repositorio
+*.opendmr
+*.bin
+*.csv
+node_modules/
+maqueta/*.png

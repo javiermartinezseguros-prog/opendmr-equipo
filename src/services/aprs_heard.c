@@ -34,6 +34,7 @@
 
 #include "aprs.h"
 #include "aprs_heard.h"
+#include "aprs_msg.h"
 #include "aprs_parse.h"
 #include "aprs_radio.h"
 #include "last_heard.h"
@@ -84,6 +85,10 @@ void aprs_heard_tick(void)
         }
         if (!aprs_parse(frame, length, &p) || aprs_is_own(p.call)) {
             continue;
+        }
+        aprs_msg_on_packet(&p); // ring + auto-ACK + outgoing-ACK handling; ACKs/telemetry don't go to last_heard
+        if (p.ack || p.rej || (p.type == APRS_T_TELEMETRY) || (p.type == APRS_T_MESSAGE)) {
+            continue; // a text message is the Messages inbox's, not a station heard
         }
         int32_t lat_e5 = p.lat_e6 / 10;
         int32_t lon_e5 = p.lon_e6 / 10;

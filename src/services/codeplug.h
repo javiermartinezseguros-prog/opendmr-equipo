@@ -38,6 +38,8 @@
 #define CODEPLUG_CHANNELS_MIN  1
 #define CODEPLUG_CHANNELS_MAX  1024
 #define CODEPLUG_ZONE_CHANNELS 80 // the most per zone (OpenGD77 format; 16 in the original one)
+#define CODEPLUG_ZONES_MAX     68 // zones_in_use's bit count (codeplug.c): codeplug_zone_t.index's range, and
+                                  // custom_data.h CUSTOM_DATA_TYPE_ZONE_HIDE_FREQ's own index
 #define CODEPLUG_NAME_LENGTH   16
 #define CODEPLUG_CSS_NONE      0xFFFF
 
@@ -122,9 +124,12 @@ typedef struct {
     uint16_t vfo_offset_freq;
     uint8_t vfo_flag5;
     uint8_t sql;
-    uint8_t not_in_codeplug_flag; // 0x01: a VFO
+    uint8_t not_in_codeplug_flag; // 0x01: a VFO; CODEPLUG_IDENTIFY
     int not_in_codeplug_distance_x10;
 } codeplug_channel_t;
+
+// not_in_codeplug_flag: the channel only received to tell its digital mode (ident_radio.c, mode DMR for the RF set-up)
+#define CODEPLUG_IDENTIFY 0x80
 
 // P25 channels (and VFOs): the NAC, 12 bits, in the bytes DMR's colour code and the unused one hold (P25 has no colour
 // code): low 8 bits in tx_colour, high 4 in unused2 with 0xA0 over them (0x00 / 0xFF from the CPS: not set, 293)
@@ -147,6 +152,25 @@ static inline bool codeplug_channel_nxdn96(const codeplug_channel_t *channel)
 {
     return (channel->mode == CODEPLUG_MODE_NXDN) && (channel->flag3 & CODEPLUG_FLAG3_NXDN96);
 }
+
+// The channel panel's own override of the RX / TX frequencies (OWN, #hide-channel-frequency): bits 2-3 of flag3,
+// free until now (channel_details.c, channel_screen.c). INHERIT: the zone's own setting if it has one, else the
+// radio-wide "Hide freq" (EXTRA_OPTION_HIDE_FREQUENCY, menus.c); SHOW / HIDE win over both, no matter what they say
+#define CODEPLUG_FLAG3_HIDE_FREQ_SHIFT 2
+#define CODEPLUG_FLAG3_HIDE_FREQ_MASK  (3U << CODEPLUG_FLAG3_HIDE_FREQ_SHIFT)
+#define CODEPLUG_HIDE_FREQ_INHERIT     0U
+#define CODEPLUG_HIDE_FREQ_SHOW        1U
+#define CODEPLUG_HIDE_FREQ_HIDE        2U
+static inline uint8_t codeplug_channel_hide_freq(const codeplug_channel_t *channel)
+{
+    return (uint8_t)((channel->flag3 & CODEPLUG_FLAG3_HIDE_FREQ_MASK) >> CODEPLUG_FLAG3_HIDE_FREQ_SHIFT);
+}
+static inline void codeplug_set_channel_hide_freq(codeplug_channel_t *channel, uint8_t mode)
+{
+    channel->flag3 = (uint8_t)((channel->flag3 & ~CODEPLUG_FLAG3_HIDE_FREQ_MASK) |
+                                ((uint8_t)(mode << CODEPLUG_FLAG3_HIDE_FREQ_SHIFT) & CODEPLUG_FLAG3_HIDE_FREQ_MASK));
+}
+
 // Never transmits: RX only, a P25 control channel, or NXDN96 (received only: nxdn_radio.c sends NXDN48)
 static inline bool codeplug_channel_rx_only(const codeplug_channel_t *channel)
 {
@@ -274,6 +298,12 @@ bool codeplug_get_zone(int number, codeplug_zone_t *zone);
 // a full or invalid zone, the channel already there / not in use, or a flash error. Never reorders: the last-used
 // positions of the zone keep meaning the same thing.
 bool codeplug_add_channel_to_zone(int zone_number, int channel);
+
+// The zone's own override of the RX / TX frequencies (OWN, #hide-channel-frequency): CODEPLUG_HIDE_FREQ_x, written
+// by the CPS only (custom_data.h CUSTOM_DATA_TYPE_ZONE_HIDE_FREQ, one byte a zone slot - codeplug_zone_t.index).
+// INHERIT (the radio-wide setting) when the block is missing, zone_index is the virtual "all channels" zone (-1) or
+// out of range, or the byte there is not one of CODEPLUG_HIDE_FREQ_x
+uint8_t codeplug_zone_hide_freq(int zone_index);
 
 // The channel last used in a zone: its position in the zone (0 ..); in "all channels" (index -1) its number (1 ..)
 int codeplug_get_last_used_channel(int zone_index);

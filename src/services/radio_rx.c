@@ -38,11 +38,16 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include "sstv_tx.h"
 #include "FreeRTOS.h"
 #include "task.h"
 #include "hw.h"
 #include "hal.h"
 #include "leds.h"
+#include "data_radio.h" // OWN
+#ifdef OPENDMR_PRIVADO
+#include "p2_radio.h"
+#endif
 #include "extra_options.h"
 #include "trx.h"
 #include "modem.h"
@@ -62,6 +67,8 @@
 #include "dmr_soft.h"
 #include "ssb_radio.h"
 #include "dtmf_position.h"  // OWN
+#include "ident_radio.h"
+#include "mdc_rx.h"
 #include "radio_internal.h"
 
 #define TUNE_SETTLE_MS 20 // after a channel change the FD6818 noise reading is low a moment: no squelch opening
@@ -207,6 +214,10 @@ void lna(bool on, uint32_t frequency)
 static volatile bool beep_path = false; // the audio switch to the baseband for a beep
 static volatile bool audio_sw_fm = false;
 static volatile bool aprs_low = false; // the APRS receiver has the switch low (aprs_gate())
+static uint8_t data_running; // OWN: data_radio.h DATA_RADIO_x
+void data_rx_stop(void);
+void aprs_rx_stop(void);
+void dtmf_rx_stop(void);
 static volatile bool audio_sw_broadcast = false;
 
 static void audio_switch(void)
@@ -216,6 +227,9 @@ static void audio_switch(void)
 
 static void RAM_CODE audio_amp(bool on)
 {
+    if (data_running != DATA_RADIO_OFF) { // OWN: the speaker quiet while receiving data
+        on = false;
+    }
     taskENTER_CRITICAL();
     rs.audio_needs_amp = on;
     gpio_output(PIN_AUDIO_AMP, rs.audio_needs_amp || rs.beep_needs_amp || rs.broadcast_needs_amp);
@@ -265,7 +279,7 @@ static bool aprs_rx_rule(const codeplug_channel_t *c)
 // under a strong packet; the speaker stays quiet, its amplifier off until the squelch opens
 static bool af_out_closed(void)
 {
-    return aprs_low && is_fm() && !audio_sw_broadcast;
+    return aprs_low && (is_fm() || (data_running != DATA_RADIO_OFF)) && !audio_sw_broadcast;
 }
 
 #define APRS_AMP_STOP_MS    20 // the amplifier off: silent after this (BROADCAST_AMP_STOP_MS)
@@ -309,13 +323,91 @@ void vApplicationIdleHook(void)
     }
 }
 
-// Started or stopped as the channel and the requests want it (the radio task: set up, each receive tick)
+/* OWN: ACARS / VDL2 / POCSAG (data_radio.c): the APRS receiver's path to the recording (the switch low), the speaker
+   off. VDL2 records at 32 kHz: the FM sample clock's numerator 1536 -> 384 while it runs */
+#define DATA_FM_CLK     (*(volatile uint32_t *)0x1100001Cu)
+#define DATA_FM_NUM     (0x7ffUL << 16)
+#define DATA_FM_CLK_8K  ((5UL << 11) | 1536UL)
+
+static volatile uint8_t data_asked;
+static uint32_t data_clock;
+
+void radio_data_rx(uint8_t mode)
+{
+    data_asked = mode;
+    radio_wake();
+}
+
+uint8_t radio_data_mode(void)
+{
+    return data_asked;
+}
+
+void data_rx_stop(void)
+{
+    if (data_running == DATA_RADIO_OFF) {
+        return;
+    }
+    data_radio_stop();
+    if (data_clock != 0) {
+        DATA_FM_CLK = (DATA_FM_CLK & ~DATA_FM_NUM) | data_clock;
+        data_clock = 0;
+    }
+    trx_data_af(false, false);
+    data_running = DATA_RADIO_OFF;
+    aprs_path(false);
+}
+
+static void data_rx_update(void)
+{
+    uint8_t wanted = data_asked;
+    bool fits = rs.has_channel && !rs.is_transmitting && !rs.is_scanning && !rs.broadcast_needs_amp &&
+                (rs.channel.mode == ((wanted == DATA_RADIO_ACARS) ? CODEPLUG_MODE_AM : CODEPLUG_MODE_FM));
+
+    if (!fits) {
+        wanted = DATA_RADIO_OFF;
+    }
+    if (wanted != data_running) {
+        data_rx_stop();
+        if (wanted == DATA_RADIO_OFF) {
+            return;
+        }
+        aprs_rx_stop(); // the modem and its recording free
+        dtmf_rx_stop();
+        audio_amp(false);
+        data_running = wanted; // before the path: af_out_closed()
+        aprs_path(true);
+        if (!data_radio_start(wanted)) {
+            data_running = DATA_RADIO_OFF;
+            aprs_path(false);
+            return;
+        }
+        if ((wanted == DATA_RADIO_VDL2) && ((DATA_FM_CLK >> 16) == DATA_FM_CLK_8K)) {
+            data_clock = DATA_FM_CLK & DATA_FM_NUM;
+            DATA_FM_CLK = (DATA_FM_CLK & ~DATA_FM_NUM) | (384UL << 16);
+        }
+    }
+    if (data_running != DATA_RADIO_OFF) { // again each tick: the squelch and a retune write these
+        if (data_running == DATA_RADIO_ACARS) {
+            trx_af_out(true);
+        } else {
+            trx_data_af(true, data_running == DATA_RADIO_VDL2);
+        }
+        audio_amp(false);
+    }
+}
+
+// Started or stopped as the channel and the requests want it (the radio task: set up, each receive tick). The APRS
+// options' "RX APRS" off (EXTRA_OPTION_APRS_RX_OFF) stops the channel's own reception (battery) but not an explicit
+// request (the satellite screen, the cable): those still decode
 void aprs_rx_update(void)
 {
+    data_rx_update(); // OWN
     // Not in a scan, but in the dual watch when it stays on the path (the 135 ms between paths too short for it)
     bool watched = !rs.is_scanning || (rs.dual_watch && rs.dual_watch_held);
-    bool want = is_fm() && !rs.is_transmitting && watched && !aprs_tuned_away() &&
-                (aprs_rx_asked || aprs_rx_channel);
+    bool want = is_fm() && !rs.is_transmitting && watched && !aprs_tuned_away() && (data_asked == DATA_RADIO_OFF) &&
+                (aprs_rx_asked || (aprs_rx_channel && !extra_option(EXTRA_OPTION_APRS_RX_OFF))) &&
+                !sstv_tx_running(); // the SSTV sender's: its overlay RAM
 
     if (rs.aprs_running && aprs_radio_denoise_changed()) { // the option changed: again with it
         aprs_rx_stop();
@@ -347,6 +439,7 @@ void aprs_rx_update(void)
 // click with the squelch open, at the PTT (#394)
 void aprs_rx_stop(void)
 {
+    data_rx_stop(); // OWN: whoever takes the modem stops it too
     if (rs.aprs_running) {
         bool amp = rs.audio_needs_amp;
 
@@ -364,11 +457,11 @@ void aprs_rx_stop(void)
 }
 
 // OWN: the DTMF position decoder (dtmf_position.c), same idea as aprs_rx_update() just above. Yields to APRS if
-// both would want the shared afrx slot on this channel (afrx.h: one receiver at a time) — fine for the author's case
+// both would want the shared afrx slot on this channel (afrx.h: one receiver at a time) — fine for Javier's case
 // (a colleague's channel without APRS configured never contends), but a channel wanting both only gets APRS today.
 void dtmf_rx_update(void)
 {
-    bool want = is_fm() && !rs.is_transmitting && !rs.is_scanning && !rs.aprs_running &&
+    bool want = is_fm() && !rs.is_transmitting && !rs.is_scanning && !rs.aprs_running && (data_asked == DATA_RADIO_OFF) &&
                 dtmf_position_listen_enabled();
 
     if (want == rs.dtmf_position_running) {
@@ -473,6 +566,7 @@ void receive_on(void)
     trx_set_frequency(rs.channel.rx_freq, wide);
     trx_receive(wide);
     trx_set_rx_tone(is_fm() ? rs.channel.rx_tone : CODEPLUG_CSS_NONE);
+    mdc_rx_arm(is_fm()); // MDC1200 callers (#472); after a transmission as well (the FSK transmitter leaves it off)
 }
 
 // The channel asked for (radio_set_channel())
@@ -532,6 +626,19 @@ void p25_follow_apply(void)
     rs.channel.rx_freq = frequency;
     lna(true, frequency);
     trx_tune(frequency);
+#ifdef OPENDMR_PRIVADO
+    // OWN: to a Phase 2 voice channel and back: the receiver changed (p2_radio.c)
+    if (p2_pending()) {
+        p25_radio_stop();
+        p2_radio_start();
+        return;
+    }
+    if (p2_radio_running()) {
+        p2_radio_stop();
+        p25_radio_start();
+        return;
+    }
+#endif
     p25_radio_rx_retuned();
 }
 
@@ -543,7 +650,9 @@ void tune_channel(const codeplug_channel_t *next, bool valid)
 
     eco_reset(); // the channel is set up receiving: the power saving starts over
 
-    bool fast = valid && rs.has_channel && (was_analog || rs.ssbs_running) && only_retuned(next);
+    bool fast = valid && rs.has_channel && !rs.setup_again && (was_analog || rs.ssbs_running) && only_retuned(next);
+
+    rs.setup_again = false;
 
     // Only the squelch level changed (the satellite screen's knob, the quick keys): taken at the next reading, nothing
     // set up again (that restarted the APRS receiver and its noise reduction, a noise loud for seconds: #394)
@@ -582,6 +691,9 @@ void tune_channel(const codeplug_channel_t *next, bool valid)
         p25_radio_stop();
         rs.p25_running = false;
         rs.p25_follow_pending = false; // the stopped receiver's request: it would move the new channel
+#ifdef OPENDMR_PRIVADO
+        p2_cancel();
+#endif
     }
     if (rs.nxdn_running) {
         nxdn_radio_stop();
@@ -608,6 +720,10 @@ void tune_channel(const codeplug_channel_t *next, bool valid)
     if (rs.ssbs_running) {
         ssb_radio_stop();
         rs.ssbs_running = false;
+    }
+    if (rs.ident_running) {
+        ident_radio_stop();
+        rs.ident_running = false;
     }
 
     if (valid) {
@@ -682,6 +798,13 @@ void tune_channel(const codeplug_channel_t *next, bool valid)
             dmr_enter(&rs.channel);
             rs.dmr_running = true;
         }
+        // which digital mode is there (ident_screen.c, the channel's mode DMR): all the demodulators on the recording,
+        // not DMR's receiver
+        bool identify = (rs.channel.not_in_codeplug_flag & CODEPLUG_IDENTIFY) != 0;
+        if (identify) {
+            ident_radio_start();
+            rs.ident_running = true;
+        }
         // P25: the DMR engine set the modem up for 4FSK; the P25 receiver takes it over (physical layer receive)
         if (rs.channel.mode == CODEPLUG_MODE_P25) {
             p25_radio_start();
@@ -708,7 +831,7 @@ void tune_channel(const codeplug_channel_t *next, bool valid)
             rs.dstar_running = true;
         }
         // DMR: received in software the same way (dmr_soft.c); the engine stands aside but transmits
-        if ((rs.channel.mode == CODEPLUG_MODE_DMR) && dmr_soft_wanted()) {
+        if (!identify && (rs.channel.mode == CODEPLUG_MODE_DMR) && dmr_soft_wanted()) {
             dmr_soft_start();
             rs.dmrs_running = true;
         }
@@ -991,6 +1114,9 @@ void squelch_check(void)
     bool open;
     bool close;
 
+    if (fm) {
+        mdc_rx_pass(rs.has_carrier); // under the squelch as well: a weak caller's ID
+    }
     trx_read_signal(&signal, &noise);
     signal = (uint8_t)(((signal + am_cut) > 255) ? 255 : (signal + am_cut)); // the S meter: the AM gain added back
     signal_raw = signal;

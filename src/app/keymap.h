@@ -68,6 +68,9 @@ typedef enum {
     KEYMAP_MONITOR,            // none by default: the squelch held open on an analog channel, on / off (#313)
     KEYMAP_MONITOR_HOLD,       // none by default: the same while held (keymap_held()); not a side key alone
     KEYMAP_P25_HOLD,           // none by default: P25 trunking, the talk group followed held / released (#402)
+    KEYMAP_VFO_TO_NEW_CHANNEL, // none by default (VFO only): straight to "New channel?", skipping the grid (OWN)
+    KEYMAP_DUAL_WATCH,         // SK2 + the right key: the dual watch on (home screens), off (the dual watch, #603)
+    KEYMAP_IDENTIFY,           // none by default: the VFO's digital mode identified (ident_screen.c, #573)
     KEYMAP_ACTIONS
 } keymap_action_t;
 

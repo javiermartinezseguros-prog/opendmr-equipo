@@ -55,6 +55,9 @@ void channel_actions_preview(int item, int steps, char *value, size_t value_size
 void channel_actions_mark(void); // the settings kept aside, and put back (the value editor's undo)
 void channel_actions_back_to_mark(void);
 void channel_actions_close(void); // the grid left: the settings saved when they changed
+// A_VFO_TO_NEW (OWN): for channel_grid_screen's enter(arg), to open it already on "New channel?"
+// (KEYMAP_VFO_TO_NEW_CHANNEL, vfo_screen.c), without the grid's own tiles in between
+int channel_actions_vfo_to_new_item(void);
 
 // Talkaround of the channel screen (not kept over power off, as the main firmware's uiDataGlobal.talkaround)
 bool channel_actions_talkaround(void);

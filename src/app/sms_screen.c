@@ -56,6 +56,7 @@
 #include "sound.h"
 #include "sms.h"
 #include "dmr_sms.h"
+#include "aprs_parse.h"
 #include "text_entry.h"
 #include "message_box.h"
 #include "tx_target.h"
@@ -88,6 +89,7 @@ static void refused(void)
               : (why == RADIO_TX_OUT_OF_BAND) ? TEXT_OUT_OF_BAND
               : (why == RADIO_TX_RF_NO_LOCK)  ? TEXT_RF_NO_LOCK
               : (why == RADIO_TX_NO_CALLSIGN) ? TEXT_NO_CALLSIGN
+              : (why == RADIO_TX_NO_FWDATA)   ? TEXT_NO_FWDATA
                                               : TEXT_SMS_NO_CHANNEL,
               UI_NOTICE_ERROR, 3000);
 }
@@ -95,7 +97,7 @@ static void refused(void)
 // who: the inbox's sender, the outbox's destination (a talk group "TG 9")
 static void peer_of(int box, const sms_t *m, char *out, int size)
 {
-    if (m->mode == SMS_MODE_M17) {
+    if ((m->mode == SMS_MODE_M17) || (m->mode == SMS_MODE_APRS)) {
         snprintf(out, (size_t)size, "%s", m->peer[0] ? m->peer : text(TEXT_SMS_ALL));
         return;
     }
@@ -397,10 +399,16 @@ static bool read_handle(const ui_event_t *ev)
                 ask_delete(read_box, read_index, true);
                 return false;
             }
-            // Send again and Reply: in the message's own mode only (a DMR one has no callsign: M17 sends it to all)
+            // Send again and Reply: in the message's own mode only (APRS: an FM channel with an APRS configuration)
             codeplug_channel_t channel;
-            bool same_mode = radio_get_channel(&channel) &&
-                             (channel.mode == ((msg.mode == SMS_MODE_M17) ? CODEPLUG_MODE_M17 : CODEPLUG_MODE_DMR));
+            bool have = radio_get_channel(&channel);
+            bool same_mode;
+            if (msg.mode == SMS_MODE_APRS) {
+                same_mode = have && (channel.mode == CODEPLUG_MODE_FM) && (channel.aprs_config_index != 0);
+            } else {
+                same_mode = have &&
+                            (channel.mode == ((msg.mode == SMS_MODE_M17) ? CODEPLUG_MODE_M17 : CODEPLUG_MODE_DMR));
+            }
             if (!same_mode) {
                 ui_key_beep(SOUND_ERROR);
                 ui_notify(TEXT_SMS, TEXT_SMS_NO_CHANNEL, UI_NOTICE_ERROR, 3000);
@@ -459,8 +467,10 @@ static void read_draw(void)
                   FONT_ALIGN_RIGHT, THEME_COLOUR_TEXT_LABEL);
         limit -= font_text_width(&font_roboto17, when) + 8;
     }
-    x = read_chip(x, limit, ICONS_COUNT, (msg.mode == SMS_MODE_M17) ? "M17" : "DMR", THEME_COLOUR_ACCENT, true);
-    if (msg.mode != SMS_MODE_M17) {
+    x = read_chip(x, limit, ICONS_COUNT,
+                  (msg.mode == SMS_MODE_M17) ? "M17" : ((msg.mode == SMS_MODE_APRS) ? "APRS" : "DMR"),
+                  THEME_COLOUR_ACCENT, true);
+    if (msg.mode == SMS_MODE_DMR) {
         uint32_t id = (read_box == SMS_INBOX) ? msg.src : msg.dst;
         snprintf(call, sizeof(call), "%s %lu", msg.group ? text(TEXT_TG) : text(TEXT_PRIVATE_CALL),
                  (unsigned long)(msg.group ? msg.dst : id));
@@ -508,27 +518,34 @@ static void to_from_entry(void)
 
 static void compose_enter(void *arg)
 {
+    codeplug_channel_t channel;
+    bool have = radio_get_channel(&channel);
+    int mode;
+
     if (!arg) { // back on top (from the quick texts)
         return;
     }
+    if (have && (channel.mode == CODEPLUG_MODE_M17)) {
+        mode = SMS_MODE_M17;
+    } else if (have && (channel.mode == CODEPLUG_MODE_FM) && (channel.aprs_config_index != 0)) {
+        mode = SMS_MODE_APRS; // APRS text over AFSK, on this APRS (FM) channel
+    } else {
+        mode = SMS_MODE_DMR;
+    }
     if (arg != (void *)&compose) { // a new message: to the channel's own (DMR: its TG or private call; M17: all)
         memset(&compose, 0, sizeof(compose));
-        codeplug_channel_t channel;
-        if (radio_get_channel(&channel)) {
-            compose.mode = (channel.mode == CODEPLUG_MODE_M17) ? SMS_MODE_M17 : SMS_MODE_DMR;
-            if (channel.mode == CODEPLUG_MODE_DMR) {
-                tx_target_t t;
-                tx_target_get(&channel, &t);
-                compose.group = (t.id >> 24) != TX_TARGET_PC_FLAG;
-                compose.id = t.id & 0xFFFFFF;
-            }
+        compose.mode = (uint8_t)mode;
+        if (have && (compose.mode == SMS_MODE_DMR)) {
+            tx_target_t t;
+            tx_target_get(&channel, &t);
+            compose.group = (t.id >> 24) != TX_TARGET_PC_FLAG;
+            compose.id = t.id & 0xFFFFFF;
         }
         if (arg != (void *)1) { // a quick text picked from the menu
             snprintf(compose.text, sizeof(compose.text), "%s", (const char *)arg);
         }
     }
-    codeplug_channel_t channel;
-    compose_dmr = !radio_get_channel(&channel) || (channel.mode != CODEPLUG_MODE_M17);
+    compose_dmr = (compose.mode == SMS_MODE_DMR);
     if (compose_dmr) {
         snprintf(to_text, sizeof(to_text), "%lu", (unsigned long)compose.id);
         if (compose.id == 0) {
@@ -539,7 +556,8 @@ static void compose_enter(void *arg)
     }
     text_entry_start(&entry_to, to_text, compose_dmr ? 8 : 9, compose_dmr);
     text_entry_start(&entry_text, compose.text, ENTRY_MAX, false);
-    focus = (compose.text[0] || (compose_dmr ? compose.id : 1)) ? 1 : 0;
+    bool has_to = compose_dmr ? (compose.id != 0) : ((compose.mode == SMS_MODE_APRS) ? (compose.peer[0] != 0) : true);
+    focus = (compose.text[0] || has_to) ? 1 : 0;
 }
 
 static void send(void)
@@ -550,6 +568,18 @@ static void send(void)
     if (!compose.text[0]) {
         ui_key_beep(SOUND_ERROR);
         return;
+    }
+    if (compose.mode == SMS_MODE_APRS) { // a callsign: required, uppercase
+        if (compose.peer[0] == 0) {
+            ui_key_beep(SOUND_ERROR);
+            focus = 0;
+            return;
+        }
+        for (char *c = compose.peer; *c != 0; c++) {
+            if ((*c >= 'a') && (*c <= 'z')) {
+                *c = (char)(*c - 'a' + 'A');
+            }
+        }
     }
     if (!sms_send(compose.id, compose.group, compose.peer, compose.text)) {
         refused();
@@ -589,15 +619,33 @@ static bool compose_handle(const ui_event_t *ev)
         }
         return true;
     }
+    // '*' in a callsign field (To): a hyphen, easier than tapping key 1 through the punctuation
+    if (press && (ev->key == UI_KEY_STAR) && !compose_dmr && (focus == 0)) {
+        text_entry_put(&entry_to, '-');
+        return true;
+    }
     if (press && ((ev->key == UI_KEY_UP) || (ev->key == UI_KEY_DOWN))) {
         text_entry_commit(e);
         focus = (ev->key == UI_KEY_DOWN) ? 1 : 0;
         return true;
     }
+    // Short RED: delete the character before the cursor while the field has text (as the YSF search), else back
+    if ((ev->type == UI_EVENT_KEY_RELEASE) && (ev->key == UI_KEY_RED) && !ev->long_press && (strlen(e->text) > 0)) {
+        ui_event_t del = {.type = UI_EVENT_KEY_PRESS, .key = UI_KEY_LEFT, .modifiers = UI_MODIFIER_SK2};
+
+        text_entry_commit(e);
+        text_entry_handle(e, &del);
+        if (!focus) {
+            to_from_entry();
+        }
+        return true;
+    }
     if (text_entry_handle(e, ev)) {
         if (!focus) {
             to_from_entry();
-        } else if ((dmr_sms_units(compose.text) > SMS_CHARS) && (entry_text.pos > 0)) {
+        } else if ((dmr_sms_units(compose.text) >
+                    ((compose.mode == SMS_MODE_APRS) ? APRS_MSG_TEXT_MAX : SMS_CHARS)) &&
+                   (entry_text.pos > 0)) {
             // one too many: the character typed out again (a whole UTF-8 one before the cursor)
             size_t at = entry_text.pos;
             do {
@@ -618,12 +666,17 @@ static void compose_draw(void)
 {
     char title[24], to[48];
     int units = dmr_sms_units(compose.text);
-    snprintf(title, sizeof(title), "%d/%d", units, SMS_CHARS);
+    int maxchars = (compose.mode == SMS_MODE_APRS) ? APRS_MSG_TEXT_MAX : SMS_CHARS;
+
+    snprintf(title, sizeof(title), "%d/%d", units, maxchars);
     bars_draw_title(text(TEXT_SMS_COMPOSE), title);
-    bars_draw_keys(text(TEXT_SMS_SEND), text(TEXT_UI_BACK));
+    bars_draw_keys(text(TEXT_SMS_SEND),
+                   text((strlen((focus ? &entry_text : &entry_to)->text) > 0) ? TEXT_UI_DELETE : TEXT_UI_BACK));
     // the To row
     if (compose_dmr) {
         snprintf(to, sizeof(to), "%s %s", text(compose.group ? TEXT_TG : TEXT_PRIVATE_CALL), to_text);
+    } else if ((compose.mode == SMS_MODE_APRS) && (to_text[0] == 0)) {
+        to[0] = 0; // APRS: the callsign is required, no "all"
     } else {
         snprintf(to, sizeof(to), "%s", to_text[0] ? to_text : text(TEXT_SMS_ALL));
     }

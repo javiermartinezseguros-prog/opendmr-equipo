@@ -53,6 +53,20 @@
                                                     // (aprs_radio.c; off: through the CPU, the noise reduced)
 #define EXTRA_OPTION_AUTOLOCK_PTT_FREE   (1UL << 12) // the auto lock takes the keypad only (#442; off: the PTT too, as
                                                     // the main firmware)
+// OWN: upstream gave these bits 13, 14, 15, 27 and 28, all already ours (13: APRS_RX_OFF below; 14-15:
+// FONT_SIZE_MASK below; 24-30: SENDER_ID_MASK below): moved to 16, 17, 18, 19 and 21, free in our own fork
+#define EXTRA_OPTION_SCAN_STOPS          (1UL << 16) // the VFO scan stops on a signal (the scan page's menu; off: it
+                                                    // sweeps on, the cursor picks one)
+#define EXTRA_OPTION_APRS_SOUND_OFF      (1UL << 17) // the speaker silent on the channels that receive APRS, the packets
+                                                    // still decoded (#542; radio_rx.c; off: they play as FM)
+#define EXTRA_OPTION_APRS_POPUP_PAGE     (1UL << 18) // an APRS station heard opens its page over the home screens
+                                                    // (#472; aprs_station.c; off: the banner)
+#define EXTRA_OPTION_APRS_EVERY_BEACON   (1UL << 19) // each beacon heard shown (#472; off: a station again only
+                                                    // after APRS_HEARD_QUIET_MS)
+#define EXTRA_OPTION_SSTV_BEEP_OFF       (1UL << 21) // no beep when an SSTV image is in (#662; off: the message beep)
+// OWN: upstream gave this bit 29, ours already (24-30: SENDER_ID_MASK above): the only bit left free in the word is
+// 31 (1 and 5, above, stay retired)
+#define EXTRA_OPTION_SHOW_CHANNEL_DIST   (1UL << 31) // the channel screen: the distance to the channel (#675)
 
 #define EXTRA_OPTION_TRACK               (1UL << 20) // OWN: recording the route (track.c)
 // OWN: bits 24..30, dtmf_position.h's sender_id (0-99), our colleague number
@@ -64,6 +78,16 @@
 #define EXTRA_OPTION_FONT_SIZE_NORMAL    0u
 #define EXTRA_OPTION_FONT_SIZE_LARGE     1u
 #define EXTRA_OPTIONS_FONT_SIZES         2
+// OWN: en Peperina es el bit 11; aca ese ya esta usado
+// The APRS receiver switched off (radio_rx.c aprs_rx_update()): no AFSK demodulation on the channel, no battery spent
+// listening. Clear (default) it receives on a channel with an APRS configuration (aprs_rx_rule()); the satellite screen
+// and the cable still ask for it explicitly (RADIO_APRS_RX_*), so those keep working with it off
+#define EXTRA_OPTION_APRS_RX_OFF         (1UL << 13)
+// OWN: upstream keeps the scan threshold in bits 16-23 (a byte there, shifted); here those bits are the flags just
+// above, and the block has no spare byte either (freq_cal.c's own block sits right after it, at 0x6150, with no
+// gap to grow into): just 2 bits, a few round levels (extra_options.c's own SCAN_THRESHOLD_DBM) instead of one per dBm
+#define EXTRA_OPTIONS_SCAN_THRESHOLD_SHIFT 22
+#define EXTRA_OPTIONS_SCAN_THRESHOLD_MASK  (3UL << EXTRA_OPTIONS_SCAN_THRESHOLD_SHIFT)
 
 #define EXTRA_OPTIONS_SAT_ELEVATION_MAX 89 // 90 degrees is the highest possible pass
 
@@ -97,6 +121,8 @@ void extra_options_get_block(extra_options_block_t *copy);
 void extra_options_set_block(const extra_options_block_t *copy); // saved at once when it differs
 bool extra_option(uint32_t bit);
 void extra_option_set(uint32_t bit, bool on); // saved at once
+int extra_options_scan_threshold(void);            // dBm; 0: none
+void extra_options_set_scan_threshold(int dbm);     // saved at once when it differs
 uint8_t extra_options_theme(void);          // the theme chosen (display.c); 0xFF: none yet
 void extra_options_set_theme(uint8_t theme); // saved at once
 uint8_t extra_options_sms_format(void);                    // DMR text messages sent: dmr_sms.h DMR_SMS_xxx

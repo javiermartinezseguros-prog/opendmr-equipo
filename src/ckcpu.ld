@@ -38,6 +38,9 @@ MEMORY
 	MEM0 : ORIGIN = 0x0300C000 , LENGTH = 0xF4000   /* flash, app area: to the end of the 1 MB program flash (the stock
 	                                                   firmware ended at 0x030DE000, nothing above it) */
 	MEM1 : ORIGIN = 0x00010000 , LENGTH = 0x48000   /* RAM */
+	/* The firmware data (services/fwdata.h): raw addresses of the data flash (25Q128), never read by the CPU through
+	   these addresses; its sections make opendmr_data.bin (the Makefile), not opendmr.bin */
+	FWDATA : ORIGIN = 0x00200000 , LENGTH = 0x80000
 }
 
 PROVIDE (_estartstack =  0x00057FFC);
@@ -131,7 +134,12 @@ SECTIONS
 	   time is loaded (dmr/vocoder.c overlay_use()), DMR, P25 or M17. */
 	__update_area_start = 0x00044400 ;
 	__update_area_end = 0x00056F24 ;
-	OVERLAY 0x00044400 : AT(LOADADDR(.text_in_ram) + SIZEOF(.text_in_ram)) {
+	/* The overlays are kept in the firmware data, after its header (services/fwdata.c), and read from the data flash
+	   by the load */
+	.fwdata_header : {
+		KEEP(*(.fwdata_header))
+	} > FWDATA
+	OVERLAY 0x00044400 : AT(LOADADDR(.fwdata_header) + SIZEOF(.fwdata_header)) {
 		.vocoder_overlay {
 			__vocoder_ram_start = . ;
 			*/vocoder/ambe_enc*(.text*)
@@ -153,6 +161,9 @@ SECTIONS
 			__m17_ram_start = . ;
 			*/services/c2dec.o(.text* .rodata*) /* the Codec 2 decoder, its tables */
 			*/services/c2enc.o(.text* .rodata*) /* the encoder (M17 transmit) */
+			/* OWN: without M17 (OPENDMR_SIN_M17) this overlay has nothing in it; a byte here keeps it from
+			   being fully empty, which throws off the firmware data's own address chain after it (the glyphs) */
+			BYTE(0xFF) ;
 			. = ALIGN(0x4) ;
 			__m17_load_end = . ;
 		}
@@ -170,6 +181,8 @@ SECTIONS
 		*/p25/imbe/imbe_parms*(.sbss* .bss* COMMON)
 		*/p25/imbe/imbe_enc*(.sbss* .bss* COMMON)
 		*/p25/imbe/imbe_ana.*(.sbss* .bss* COMMON)
+		. = ALIGN(0x4) ;
+		__p25_codec_bss_end = . ; /* the IMBE codec's own variables end: YSF VW's load clears only these */
 		*(.p25_bss*)
 		. = ALIGN(0x4) ;
 		__p25_ram_end = . ;
@@ -181,11 +194,26 @@ SECTIONS
 		. = ALIGN(0x4) ;
 		__m17_ram_end = . ;
 	}
+	/* YSF VW (Voice FR, IMBE): the P25 overlay's code with only the codec's variables cleared (OVERLAY_YSF_VW), the
+	   YSF receiver's state above kept through the switch; its IMBE decoder / encoder right after the codec's */
+	.ysf_vw_bss __p25_codec_bss_end (NOLOAD) : { *(.ysf_vw_bss*) . = ALIGN(0x4) ; __ysf_vw_bss_end = . ; }
 	/* The APRS receiver (services/aprs_radio.c, OVERLAY_APRS): no code in the overlay, the whole RAM its state */
 	.aprs_rx ADDR(.vocoder_overlay) (NOLOAD) : {
 		*(.aprs_bss*)
 		. = ALIGN(0x4) ;
 		__aprs_ram_end = . ;
+	}
+	/* The mode identification receiver (services/ident_radio.c, OVERLAY_IDENT): the same, all its demodulators' state */
+	.ident_rx ADDR(.vocoder_overlay) (NOLOAD) : {
+		*(.ident_bss*)
+		. = ALIGN(0x4) ;
+		__ident_ram_end = . ;
+	}
+	/* The SSTV sender (services/sstv_tx.c, OVERLAY_SSTV_TX): the same, the generator and its records */
+	.sstv_tx ADDR(.vocoder_overlay) (NOLOAD) : {
+		*(.sstv_tx_bss*)
+		. = ALIGN(0x4) ;
+		__sstv_tx_ram_end = . ;
 	}
 	/* The software receivers' state that goes with the vocoder (NXDN, DMR, YSF, D-STAR: services/afrx.c runs one at a time): after
 	   the vocoder's own RAM, both at the same address, valid while the AMBE overlay is claimed; not loaded (each
@@ -193,7 +221,9 @@ SECTIONS
 	.nxdn_rx __vocoder_ram_end (NOLOAD) : { *(.nxdn_bss*) }
 	.dmrs_rx __vocoder_ram_end (NOLOAD) : { *(.dmrs_bss*) }
 	.ysf_rx __vocoder_ram_end (NOLOAD) : { *(.ysf_bss*) }
+	ASSERT(__ysf_vw_bss_end <= ADDR(.ysf_rx), "YSF VW's IMBE state runs into the YSF receiver's")
 	.dstar_rx __vocoder_ram_end (NOLOAD) : { *(.dstar_bss*) }
+	.p25p2_rx __vocoder_ram_end (NOLOAD) : { *(.p25p2_bss*) }
 	.ssb_rx __vocoder_ram_end (NOLOAD) : { *(.ssbr_tap_bss*) __ssb_tap_in_end = . ; *(.ssbr_bss*) }
 	/* Freq calibration's FFT (services/freq_cal.c) shares ssb_radio_tap_in, the first thing in .ssb_rx: the SSB
 	   receiver writes it only while recording, and freq_cal_screen.c runs the estimate between recordings */
@@ -204,6 +234,12 @@ SECTIONS
 	ASSERT(ADDR(.ysf_rx) + SIZEOF(.ysf_rx) <= 0x00057000, "the YSF receiver's RAM runs into the start stack")
 	ASSERT(ADDR(.dstar_rx) + SIZEOF(.dstar_rx) <= 0x00057000, "the D-STAR receiver's RAM runs into the start stack")
 	ASSERT(ADDR(.ssb_rx) + SIZEOF(.ssb_rx) <= 0x00057000, "the SSB receiver's RAM runs into the start stack")
+	/* The built-in fonts' accented letters (graphics/font.h FONT_GLYPH_EXT): their bitmaps, after the overlays */
+	.fwdata_glyphs ALIGN(LOADADDR(.m17_overlay) + SIZEOF(.m17_overlay), 4) : {
+		*(.fwdata_glyphs*)
+		. = ALIGN(0x4) ;
+		__fwdata_end = . ;
+	} > FWDATA
 	__vocoder_flash_start = LOADADDR(.vocoder_overlay);
 	__p25_flash_start = LOADADDR(.p25_overlay);
 	__m17_flash_start = LOADADDR(.m17_overlay);
@@ -217,6 +253,10 @@ SECTIONS
     ASSERT(__p25_ram_end <= __update_area_end, "The P25 decoder does not fit in its RAM")
     ASSERT(__m17_ram_end <= __update_area_end, "The M17 receiver does not fit in its RAM")
     ASSERT(__aprs_ram_end <= __update_area_end, "The APRS receiver does not fit in its RAM")
+    ASSERT(__ident_ram_end <= __update_area_end, "The mode identification receiver does not fit in its RAM")
+    ASSERT(__sstv_tx_ram_end <= __update_area_end, "The SSTV sender does not fit in its RAM")
     ASSERT(__update_area_end <= _estartstack - 0x1000, "The update area leaves less than 4 KB for the start stack")
     ASSERT(__vocoder_ram_end <= _estartstack - 0x1000, "Our vocoder leaves less than 4 KB for the start stack")
+    ASSERT(LOADADDR(.vocoder_overlay) >= ORIGIN(FWDATA) && __fwdata_end <= ORIGIN(FWDATA) + LENGTH(FWDATA),
+           "The overlays and the accented letters must be in the firmware data (services/fwdata.h)")
 }

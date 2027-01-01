@@ -124,6 +124,22 @@ void text_entry_commit(text_entry_t *entry)
     }
 }
 
+void text_entry_put(text_entry_t *entry, char c)
+{
+    if (entry->numeric) {
+        return;
+    }
+    text_entry_commit(entry); // a tapped character first, then this one after it
+    if ((int)strlen(entry->text) >= entry->max) {
+        return;
+    }
+    insert_char(entry, c);
+    if (entry->pos < (int)strlen(entry->text)) {
+        entry->pos++;
+    }
+    entry->tap_key = -1;
+}
+
 static void tap(text_entry_t *entry, int key)
 {
     if (entry->tap_key == key) {

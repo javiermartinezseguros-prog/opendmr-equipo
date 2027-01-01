@@ -41,6 +41,10 @@
 typedef struct {
     bool active;     // a call is being received
     bool encrypted;  // its ALGID isn't clear: muted
+    bool adp_ok;     // OWN: encrypted, and our stored ADP key's ID matches this call's - it is being decrypted, not muted
+    bool adp_kid_known; // OWN (#812): the last ESS decoded gave a key ID (ALGID ADP), matching or not - for the
+                         // padlock's label, so the user can read off the ID to set in the CPS even while muted
+    uint16_t adp_kid;    // valid when adp_kid_known: the call's ADP key ID (the CPS's "ID de la clave")
     uint16_t nac;
     uint16_t tgid;   // group call (lco 0)
     uint32_t src;    // valid once src_known (0 before: not known yet)
@@ -67,6 +71,7 @@ void p25_radio_transmit(bool on);
 // group transmitted to (tx_target.c; 0: none, 1 then); trunk following takes grants by the DMR filter (p25_radio.c
 // grant_wanted())
 void p25_radio_set_target(uint16_t nac, uint16_t tgid);
+uint16_t p25_radio_tx_target(void); // OWN: the group talked to if the PTT is pressed now (p25_rxonly.h)
 void p25_ev_log(uint16_t event, uint16_t arg); // the delay log (p25_radio.c), also for DMR to compare
 bool p25_radio_transmitting(void); // asked, or still sending
 // The NAC to show for a channel: its own, or set to any NAC (F7E, F7F) the one heard since the channel started (#454)

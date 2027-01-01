@@ -28,7 +28,8 @@
 
 /*
  * OpenDMR, service (debug): the received AMBE frames to the data flash (rx_capture.h). The decoder puts each frame into
- * a small RAM ring (64 frames, 1.3 s); a low priority task programs them a page at a time (256 bytes, about 1 ms)
+ * a small RAM ring (32 frames, 0.65 s; shrunk from 64 once RX_CAPTURE=1 ran out of RAM besides everything else this
+ * build carries now, OWN); a low priority task programs them a page at a time (256 bytes, about 1 ms)
  * onto a sector of the debug area erased beforehand (debug_log_take_sector(), flash_program_raw()): the next sector is
  * taken and erased when one starts, so no erase (up to 0.4 s) comes between the frames. 1 s after the last frame (the
  * end of a call) what is in the ring is programmed too; the rest of that page is programmed later (onto its erased
@@ -47,7 +48,7 @@
 #include "debug_log.h"
 
 #define RECORD_SIZE   16
-#define RING          64 // frames: 1.3 s of voice, a power of two
+#define RING          32 // frames: 0.65 s of voice, a power of two
 #define IDLE_FLUSH_MS 1000
 #define TASK_PRIORITY 1
 #define SEQ_MASK      0xFFFFFFUL // 3 bytes

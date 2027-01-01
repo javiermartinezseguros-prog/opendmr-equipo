@@ -140,6 +140,14 @@ static void save(void)
     custom_data_write(CUSTOM_DATA_TYPE_FM_STATE, (const uint8_t *)&saved, sizeof(saved));
 }
 
+// The CPS can block the receiver for good (CUSTOM_DATA_TYPE_FM_BROADCAST_BLOCKED): read fresh each time, since it
+// only ever changes from the cable, never from this radio, and this is not a hot path.
+static bool blocked(void)
+{
+    uint8_t b = 0;
+    return custom_data_read(CUSTOM_DATA_TYPE_FM_BROADCAST_BLOCKED, &b, sizeof(b)) && (b != 0);
+}
+
 bool fm_radio_was_playing(void)
 {
     load();
@@ -215,6 +223,11 @@ static void enter(void *arg)
     if (*started == 0) {
         *started = 1;
         digit_count = 0;
+    }
+    if (blocked()) {
+        sound_play(SOUND_ERROR); // the CPS turned this off
+        ui_pop();
+        return;
     }
     polls = 0;
     load();

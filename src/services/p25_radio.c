@@ -54,10 +54,15 @@
 #include "imbe_fx.h"
 #include "p25_frame.h"
 #include "p25_trunking.h"
+#ifdef OPENDMR_PRIVADO
+#include "p2_radio.h"
+#endif
 #include "p25_phy.h"
 #include "p25_demod.h"
 #include "p25_radio.h"
 #include "p25_lockouts.h"
+#include "p25_adp.h"
+#include "p25_unit_id.h"
 #include "codeplug.h"
 #include "ui.h"
 #include "last_heard.h"
@@ -99,6 +104,18 @@ static uint8_t tap_dibits[144];
 static int tap_n;
 
 static p25_call_t call;
+// OWN: ADP (ALGID 0xAA) decrypt, the key the CPS set (p25_adp.h). valid: the last HDU/LDU2's ESS had a key ID
+// matching the stored one, so key/mi below are this part of the call's; cleared whenever an ESS without a match
+// comes (back to muted, as without this file). p25_adp_xor() re-derives the keystream from these each codeword,
+// instead of this holding the 469 byte run of it: a lot of RAM for one codeword (11 bytes) at a time
+static struct {
+    bool valid;
+    bool kid_known; // OWN (#812): the last ESS decoded (algid ADP) gave a key ID, matching or not - for the padlock's
+                     // label even while muted, so the user can read off the ID to set in the CPS
+    uint16_t kid;
+    uint8_t key[P25_ADP_KEY_BYTES];
+    uint8_t mi[9];
+} adp;
 static uint32_t control_frequency;
 static volatile bool retune_reset;
 static bool trunk_follow_enabled; // a P25 control channel (codeplug_channel_p25_trunk()), not scanning: follows grants
@@ -278,6 +295,7 @@ static void call_begin(void)
     if (!call.active) {
         hanging = false; // a reply in the hang: a call of its own
         memset(&call, 0, sizeof(call));
+        memset(&adp, 0, sizeof(adp)); // ADP (p25_adp.h): unknown again until this call's own HDU/LDU2
         call.active = true;
         imbe_dec_init(&dec);
         last_ldu = xTaskGetTickCount(); // the timeout from now (else the last call's time ends it at once)
@@ -300,6 +318,12 @@ static bool nac_ours(uint16_t nac)
     uint16_t want = tx_nac;
 
     return (want == CODEPLUG_P25_NAC_RX_ANY) || (want == 0xF7F) || (nac == want);
+}
+
+// OWN: the group talked to if the PTT is pressed now (radio_tx.c tx_check(), p25_rxonly.h)
+uint16_t p25_radio_tx_target(void)
+{
+    return tx_tgid;
 }
 
 void p25_radio_set_target(uint16_t nac, uint16_t tgid)
@@ -390,28 +414,75 @@ static bool grant_wanted(const p25_group_grant *grant)
     return p25_group_grant_matches_target(grant, tx_tgid);
 }
 
-// A voice frame decoded into the playback's queue (an encrypted call's: not played, no key)
-static void voice(const uint8_t imbe[18])
+// A voice frame decoded into the playback's queue; an encrypted call's without a matching ADP key (p25_adp.h): not
+// played, no key. ldu2, position (0-8, the codeword's place in its LDU): the ADP keystream offset, as OP25's
+// op25_crypt_adp.cc: 469 bytes cover one LDU1 (base 0) and the LDU2 after it (base 101), made from the same MI;
+// 267 + position * 11 + (2 once position reaches 8, the LSD between the 8th and 9th codeword)
+static void voice(const uint8_t imbe[18], bool ldu2, int position)
 {
     int16_t *out = voice_play_frame();
     if (!out) { // the playback fell behind: the newest frame dropped
         p25_radio_stats.pcm_drops++;
         return;
     }
-    int kind = imbe_dec_frame(&dec, imbe, out);
+    int kind;
+    if (call.encrypted && adp.valid) {
+        uint8_t u88[88];
+        imbe_errors err;
+        int offset = (ldu2 ? 101 : 0) + 267 + position * 11 + (position >= 8 ? 2 : 0);
+        imbe_decode_frame(imbe, u88, &err);
+        p25_adp_xor(adp.key, adp.mi, offset, u88, 88);
+        kind = imbe_dec_parms_frame(&dec, u88, &err, out);
+    } else {
+        kind = imbe_dec_frame(&dec, imbe, out);
+    }
     p25_radio_stats.imbe_frames++;
     if (kind != 'V') {
         p25_radio_stats.imbe_repeat++;
     }
-    if (call.encrypted) {
+    if (call.encrypted && !adp.valid) {
         return;
     }
     voice_play_put();
 }
 
+// ADP (p25_adp.h): a fresh ESS (HDU or LDU2) decoded; whether it is this call's decrypt key, and its MI if so
+// (else back to muted, as without this file)
+static void adp_update(uint8_t algid, uint16_t kid, const uint8_t mi[9])
+{
+    uint16_t stored_id;
+
+    adp.kid_known = (algid == P25_ALGID_ADP);
+    adp.kid = kid;
+    adp.valid = (algid == P25_ALGID_ADP) && p25_adp_key_stored(&stored_id, adp.key) && (kid == stored_id);
+    if (adp.valid) {
+        memcpy(adp.mi, mi, sizeof(adp.mi));
+    }
+}
+
 static bool follow_grant(const p25_group_grant *grant)
 {
     uint64_t frequency_hz;
+#ifdef OPENDMR_PRIVADO
+    uint32_t tdma;
+    if (grant_wanted(grant) && p2_grant(grant->channel_id, grant->channel_number, grant->group_id, grant->source_id,
+                                        control_frequency, &tdma)) {
+        if (!codeplug_frequency_is_valid(tdma) || (tdma == control_frequency)) {
+            return false;
+        }
+        p2_commit(); // before the request: the radio task starts the Phase 2 receiver with it
+        if (!radio_p25_follow_frequency(tdma)) {
+            p2_cancel();
+            return false;
+        }
+        p25_radio_stats.grants_followed++;
+        following_call = true; // no more grants from this receiver, which stops now
+        followed = *grant;
+        followed_freq = tdma;
+        followed_at = xTaskGetTickCount();
+        return true;
+    }
+#endif
     if (!grant_wanted(grant) ||
         !p25_band_plan_frequency(&band_plan, grant->channel_id, grant->channel_number, &frequency_hz) ||
         (frequency_hz / 10 > UINT32_MAX)) {
@@ -442,6 +513,9 @@ static void tsdu(const p25_frame *frame)
     tsdu_heard = true;
     for (int i = 0; i < frame->ntsbk; i++) {
         p25_band_plan_update(&band_plan, &frame->tsbk[i]);
+#ifdef OPENDMR_PRIVADO
+        p2_sys_update(&frame->tsbk[i], frame->nac);
+#endif
     }
     p25_group_grant grants[2];
     for (int i = 0; i < frame->ntsbk; i++) {
@@ -502,6 +576,7 @@ static void unit(int duid)
         if (f->es.ok) {
             call.tgid = f->tgid;
             call.encrypted = (f->es.algid != P25_ALGID_CLEAR) && (f->es.algid != 0);
+            adp_update(f->es.algid, f->es.kid, f->es.mi);
         }
         break;
     case P25_DUID_LDU1:
@@ -520,11 +595,17 @@ static void unit(int duid)
             } else if (!f->lc.ok) {
                 p25_radio_stats.lc_bad++;
             }
-        } else if (f->es.ok) {
-            call.encrypted = (f->es.algid != P25_ALGID_CLEAR) && (f->es.algid != 0);
         }
-        for (int k = ldu_voiced; k < 9; k++) { // the ones not decoded as they came (receive())
-            voice(f->imbe[k]);
+        for (int k = ldu_voiced; k < 9; k++) { // the ones not decoded as they came (receive()); still with the MI
+            voice(f->imbe[k], duid == P25_DUID_LDU2, k); // from before this LDU2's own ESS (OWN, fixed: see below)
+        }
+        // OWN, fixed: an LDU2's own ESS (algid/keyid/MI) is for the NEXT LDU1 onward, never for this same LDU2 -
+        // as OP25's process_LDU2 (op25_crypt_adp.cc): applying it before the loop above decrypted part of this
+        // LDU2 with the wrong (too new) MI, the rest with the right one - garbled, not the clean mute/clear/voice
+        // of a key that simply doesn't match.
+        if ((duid == P25_DUID_LDU2) && f->es.ok) {
+            call.encrypted = (f->es.algid != P25_ALGID_CLEAR) && (f->es.algid != 0);
+            adp_update(f->es.algid, f->es.kid, f->es.mi);
         }
         break;
     case P25_DUID_TDU:
@@ -560,8 +641,9 @@ static void receive(uint8_t dibit)
         last_ldu = xTaskGetTickCount();
         while (ldu_voiced < ready) {
             uint8_t imbe[18];
+            int position = ldu_voiced;
             p25_rx_ldu_frame(&rx, ldu_voiced++, imbe);
-            voice(imbe);
+            voice(imbe, rx.frame.duid == P25_DUID_LDU2, position);
         }
     }
 }
@@ -671,7 +753,7 @@ static void transmit(void)
     memset(&lc, 0, sizeof(lc));
     lc.lco = 0x00;
     lc.tgid = TX_TGID;
-    lc.src = codeplug_get_dmr_id() & 0xFFFFFF;
+    lc.src = p25_unit_id_get(); // OWN: SISTEMA -> Registrarse, or the CPS (p25_unit_id.h); the DMR ID when unset
     p25_lc_pack(&lc);
     p25_es es;
     memset(&es, 0, sizeof(es));
@@ -818,6 +900,11 @@ void p25_radio_start(void)
 
     p25_band_plan_reset(&band_plan);
     control_frequency = radio_rx_frequency();
+#ifdef OPENDMR_PRIVADO
+    if (control_frequency != control_before) {
+        p2_sys_reset();
+    }
+#endif
     trunk_follow_enabled = radio_p25_follow_allowed();
     if (!trunk_follow_enabled || (control_frequency != control_before)) {
         hold_group = 0; // left the trunking channel: the hold ends
@@ -842,16 +929,29 @@ void p25_radio_start(void)
 
 bool p25_radio_following(void)
 {
+#ifdef OPENDMR_PRIVADO
+    if (p2_radio_running()) {
+        return true;
+    }
+#endif
     return following_call;
 }
 
 uint16_t p25_radio_followed_group(void)
 {
+#ifdef OPENDMR_PRIVADO
+    if (p2_radio_running()) {
+        return p2_radio_group();
+    }
+#endif
     return (following_call && call.active) ? followed.group_id : 0; // the grant's: the one a lockout keeps out
 }
 
 void p25_radio_drop_group(uint16_t tg)
 {
+#ifdef OPENDMR_PRIVADO
+    p2_radio_drop(tg);
+#endif
     drop_group = tg;
 }
 
@@ -867,6 +967,9 @@ uint16_t p25_radio_held_group(void)
 
 void p25_radio_stop(void)
 {
+#ifdef OPENDMR_PRIVADO
+    p2_radio_stop();
+#endif
     if (!afrx_running(&ops)) {
         return;
     }
@@ -915,6 +1018,14 @@ void p25_radio_diag_clear(void)
 
 bool p25_radio_call(p25_call_t *out)
 {
+#ifdef OPENDMR_PRIVADO
+    if (p2_radio_running()) {
+        return p2_radio_call(out);
+    }
+#endif
     *out = call;
+    out->adp_ok = call.encrypted && adp.valid; // OWN: for the call screen's padlock (qso_panel.c)
+    out->adp_kid_known = call.encrypted && adp.kid_known;
+    out->adp_kid = adp.kid;
     return call.active;
 }

@@ -38,6 +38,7 @@
 #include "fonts.h"
 #include "menus.h"
 #include "trx.h"
+#include "austral_version.h"
 
 #define STRINGIFY(x)  #x
 #define XSTRINGIFY(x) STRINGIFY(x)
@@ -68,8 +69,13 @@ static void draw(void)
     uint16_t rf_id, rf_3d;
     int32_t y = LIST_VIEW_TOP + (5 * LIST_VIEW_ROW_HEIGHT) + 12;
     list_view_row_t row = {.icon = ICONS_COUNT};
+    char austral[32];
 
-    bars_draw_title(text(TEXT_FIRMWARE_INFO), NULL);
+    // the brand and its bird (austral_version.h), dim in the title bar, where bars_draw_title() otherwise shows
+    // a GPS position: this screen has none to show there. Checked against the real glyph widths (roboto17/
+    // roboto17_bold): "Austral " AUSTRAL_CODENAME fits without "Info firmware" itself getting cut short for room.
+    snprintf(austral, sizeof(austral), "Austral %s", AUSTRAL_CODENAME);
+    bars_draw_title(text(TEXT_FIRMWARE_INFO), austral);
 
     row.name = "OpenDMR";
 #if defined(GITVERSION)
@@ -104,6 +110,8 @@ static void draw(void)
     draw_text(WIDGET_SAFE + 6, y, "OpenGD77  OpenUV008", font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
     y += font->line_height;
     draw_text(WIDGET_SAFE + 6, y, "OpenDM32  FreeRTOS", font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
+    y += font->line_height;
+    draw_text(WIDGET_SAFE + 6, y, "Pablo LU2EPF", font, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_SECOND);
 
     bars_draw_keys(NULL, text(TEXT_UI_BACK));
 }

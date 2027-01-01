@@ -49,6 +49,8 @@
 #include "tx_screen.h"
 #include "aprs.h"
 #include "lock_screen.h"
+#include "dtmf_position.h" // OWN
+#include "extra_options.h" // OWN
 
 // The card style (widgets.h), as the caller's card (qso_panel.c) but for the transmission: the label on the header
 // line, a card with the transmit colour's edge (the title large, the frequency under it), a chip under it (the TG or
@@ -100,6 +102,8 @@ static struct {
     radio_tx_check_t refused;
     uint32_t start_ms;
     bool latched; // PTT latch: the PTT was released while transmitting; a press (or RED) ends it
+    bool position_preamble; // OWN: the current sequence is DTMF_POSITION_AUTO_BEFORE's, the voice follows it
+    bool position_released; // OWN: the PTT was let go while position_preamble sent: no voice follows it after all
 } tx;
 
 static const ui_screen_t tx_screen;
@@ -215,6 +219,11 @@ static void stop(void)
     }
 }
 
+static bool dmr(void)
+{
+    return (tx.channel.mode == CODEPLUG_MODE_DMR);
+}
+
 static void enter(void *arg)
 {
     if (!arg) {
@@ -222,17 +231,24 @@ static void enter(void *arg)
     }
     tx.refused = radio_tx_check();
     tx.latched = false;
+    tx.position_preamble = false;
+    tx.position_released = false;
     tx.state = (tx.refused == RADIO_TX_OK) ? TX_STARTING : TX_REFUSED;
     if (tx.state == TX_STARTING) {
+        // OWN: DTMF_POSITION_AUTO_BEFORE, and this is a voice open (not already a sequence of tx_screen_send_dtmf()'s
+        // own, FM only, like dtmf_position_send()): the position first, the voice right after it, same PTT press
+        if (!sequence.length && !dmr() && (dtmf_position_auto_mode() == DTMF_POSITION_AUTO_BEFORE) &&
+            dtmf_position_encode(extra_options_dtmf_sender_id(), sequence.code)) {
+            sequence.length = DTMF_POSITION_CODE_LENGTH;
+            sequence.position = 0;
+            sequence.in_tone = false;
+            codeplug_get_dtmf_durations(&sequence.durations);
+            tx.position_preamble = true;
+        }
         ui_timer_start(0); // after the first draw: start()
     } else {
         sound_play(SOUND_ERROR); // menuTxScreenHandleTxTermination()
     }
-}
-
-static bool dmr(void)
-{
-    return (tx.channel.mode == CODEPLUG_MODE_DMR);
 }
 
 // The first event after the push: the screen is on the display, now transmit (DMR: after the start beep)
@@ -321,10 +337,23 @@ static bool handle_sequence(const ui_event_t *ev)
             ui_timer_start(next);
             return sequence.in_tone; // the timer drawn at each digit
         }
+    } else if ((ev->type == UI_EVENT_KEY_RELEASE) && (ev->key == UI_KEY_PTT) && tx.position_preamble) {
+        tx.position_released = true; // OWN: no voice follows a DTMF_POSITION_AUTO_BEFORE preamble let go early
+        return false; // the preamble keeps playing either way: a DTMF sequence "ends by itself"
     } else if ((ev->type != UI_EVENT_KEY_PRESS) || (ev->key != UI_KEY_RED)) {
         return false; // no other key while sending; refused: RED goes back
     }
     ui_timer_stop();
+    // OWN: DTMF_POSITION_AUTO_BEFORE's preamble, finished on its own (not RED, not let go early): the voice follows
+    // it, same push, as if start() were only now being reached for the first time
+    if (tx.position_preamble && (ev->type == UI_EVENT_TIMER) && !tx.position_released) {
+        tx.position_preamble = false;
+        sequence.length = 0;
+        tx.state = TX_STARTING;
+        ui_timer_start(0);
+        return true;
+    }
+    tx.position_preamble = false;
     ui_pop(); // leave() ends it
     return false;
 }
@@ -378,6 +407,9 @@ static bool handle(const ui_event_t *ev)
         end_signal();
         if ((tx.state == TX_ON) && !dmr()) {
             aprs_after_ptt(); // the PTT mode's beacon
+            if (dtmf_position_auto_mode() == DTMF_POSITION_AUTO_AFTER) { // OWN: same deferred pattern as above
+                dtmf_position_after_ptt(); // sent once this screen is popped and off the air (dtmf_position_auto_tick())
+            }
         }
         if (tx.latched && (ev->key == UI_KEY_RED)) {
             ui_key_beep(NULL);
@@ -522,6 +554,12 @@ static void draw_refused(void)
     } else if (tx.refused == RADIO_TX_NO_CALLSIGN) {
         snprintf(big, sizeof(big), "%s", text(TEXT_NO_CALLSIGN));
         hint = text(TEXT_UI_NO_CALLSIGN_HINT);
+    } else if (tx.refused == RADIO_TX_NO_FWDATA) {
+        snprintf(big, sizeof(big), "%s", text(TEXT_NO_FWDATA));
+        hint = text(TEXT_UI_NO_FWDATA_HINT);
+    } else if (tx.refused == RADIO_TX_P25_RXONLY) {
+        snprintf(big, sizeof(big), "%s", text(TEXT_P25_RXONLY_LOCKED));
+        hint = text(TEXT_UI_P25_RXONLY_HINT);
     } else {
         snprintf(big, sizeof(big), "%s", text(TEXT_OUT_OF_BAND));
         hint = text(TEXT_UI_OUT_OF_BAND_HINT);

@@ -20,6 +20,11 @@ SIZE    := $(CROSS)size
 BUILD   := build
 TARGET  := $(BUILD)/opendmr
 
+# A friendlier pair of names (just a copy; fw_update.py/make_release.py/instalar.sh keep using $(TARGET) above),
+# for loading from MiHandy: the bird of the day, app/austral_version.h
+BIRD    := $(shell sed -n 's/.*AUSTRAL_CODENAME_SLUG *"\([^"]*\)".*/\1/p' app/austral_version.h)
+AUSTRAL := $(BUILD)/austral-$(if $(BIRD),$(BIRD),dm32uv)
+
 CPU     := -mcpu=ck803s
 # Our AMBE+2 vocoder lives in the research tree (vocoder/c/ambe) and is built from there
 VOCODER := ../vocoder/c/ambe
@@ -28,12 +33,94 @@ P25CORE := ../p25/c
 P25_SRCS := $(P25CORE)/p25/p25_fec.c $(P25CORE)/p25/p25_frame.c $(P25CORE)/p25/p25_tsbk.c $(P25CORE)/p25/p25_trunking.c \
             $(P25CORE)/imbe/imbe_frame.c \
             $(P25CORE)/imbe/imbe_parms.c $(P25CORE)/imbe/imbe_dec.c $(P25CORE)/imbe/imbe_tables.c             $(P25CORE)/imbe/imbe_enc.c $(P25CORE)/imbe/imbe_ana.c $(P25CORE)/imbe/imbe_ana_tables.c
-INCDIRS := $(VOCODER) $(P25CORE)/p25 $(P25CORE)/imbe config hal drivers dmr graphics graphics/fonts ui ui/text ui/widgets services app freertos/include freertos/portable/CK803
+INCDIRS := t3 $(VOCODER) $(P25CORE)/p25 $(P25CORE)/imbe config hal drivers dmr graphics graphics/fonts ui ui/text ui/widgets services app freertos/include freertos/portable/CK803
 CFLAGS  := $(CPU) $(addprefix -I,$(INCDIRS)) -O2 -Wall -ffunction-sections -fdata-sections -MMD -MP
 # Debug: every received AMBE frame to the data flash (services/rx_capture.h, read with tools/debug/rx_capture.py):
 # make clean && make RX_CAPTURE=1. Off by default (9 KB of RAM, writes below the window)
 ifeq ($(RX_CAPTURE),1)
 CFLAGS  += -DRX_CAPTURE
+endif
+# OWN: make clean && make PRIVADO=1: lo de licencia GPL (P25 fase 2, privado/), solo para la radio propia
+ifeq ($(PRIVADO),1)
+CFLAGS  += -DOPENDMR_PRIVADO -Iprivado
+endif
+# OWN: módulos opcionales, cada uno con make clean && make <BANDERA>=1 (o =0), para armar un firmware a medida y
+# ahorrar memoria. Valor de fábrica: igual que el firmware de siempre (M17 y D-STAR afuera; el resto, adentro).
+# Capacity Plus (privado/capplus.c) es un caso de Tier III: con PRIVADO=1, TIER3 queda prendido siempre.
+M17     ?= 0
+DSTAR   ?= 0
+SSTV    ?= 0 # OWN: imagenes por FM (#662, upstream); con el barrido de VFO (siempre adentro) no entra en RAM junto
+             # con el resto de fabrica, asi que afuera por defecto
+DATOS   ?= 1
+TIER3   ?= 1
+MAPAS   ?= 1
+P25     ?= 1
+NXDN    ?= 1
+YSF     ?= 1
+GPS     ?= 1
+SATELITES ?= 1
+# OWN: juegos, todos opcionales y apagados de fábrica (JUEGOS=0): make clean && make JUEGOS=1 para tenerlos, con
+# SNAKE=0 (y los que se sumen) para sacar alguno en particular. Sin JUEGOS=1 el resto de las banderas de juegos no
+# importa: se sacan todas igual (el `override` es necesario: lo que se pasa por la terminal manda sobre una
+# asignación común dentro del Makefile, así que sin `override` esto no apagaba nada si venían pasadas por fuera).
+# OJO: no combinar con DEBUG= (ni con los otros builds de diagnóstico) con los tres juegos juntos: desborda la RAM
+# (son para desarrollo, no para un firmware de uso normal).
+JUEGOS  ?= 0
+SNAKE   ?= 1
+PACMAN  ?= 1
+TETRIS  ?= 1
+ifneq ($(JUEGOS),1)
+override SNAKE   := 0
+override PACMAN  := 0
+override TETRIS  := 0
+endif
+ifeq ($(PRIVADO),1)
+override TIER3   := 1
+endif
+ifneq ($(M17),1)
+CFLAGS  += -DOPENDMR_SIN_M17
+endif
+ifneq ($(DSTAR),1)
+CFLAGS  += -DOPENDMR_SIN_DSTAR
+endif
+ifneq ($(SSTV),1)
+CFLAGS  += -DOPENDMR_SIN_SSTV
+endif
+ifneq ($(DATOS),1)
+CFLAGS  += -DOPENDMR_SIN_DATOS
+endif
+ifneq ($(TIER3),1)
+CFLAGS  += -DOPENDMR_SIN_TIER3
+endif
+ifneq ($(MAPAS),1)
+CFLAGS  += -DOPENDMR_SIN_MAPAS
+endif
+ifneq ($(P25),1)
+CFLAGS  += -DOPENDMR_SIN_P25
+endif
+ifneq ($(NXDN),1)
+CFLAGS  += -DOPENDMR_SIN_NXDN
+endif
+ifneq ($(YSF),1)
+CFLAGS  += -DOPENDMR_SIN_YSF
+endif
+ifneq ($(GPS),1)
+CFLAGS  += -DOPENDMR_SIN_GPS
+endif
+ifneq ($(SATELITES),1)
+CFLAGS  += -DOPENDMR_SIN_SATELITES
+endif
+ifneq ($(JUEGOS),1)
+CFLAGS  += -DOPENDMR_SIN_JUEGOS
+endif
+ifneq ($(SNAKE),1)
+CFLAGS  += -DOPENDMR_SIN_SNAKE
+endif
+ifneq ($(PACMAN),1)
+CFLAGS  += -DOPENDMR_SIN_PACMAN
+endif
+ifneq ($(TETRIS),1)
+CFLAGS  += -DOPENDMR_SIN_TETRIS
 endif
 ASFLAGS := $(CPU) $(addprefix -I,$(INCDIRS)) -MMD -MP
 # make clean && make DELAY_LOG=1: only the delay log (p25_radio.c p25_ev, 64 events; tools/debug/voice_delay.py), for
@@ -42,7 +129,9 @@ ifeq ($(DELAY_LOG),1)
 CFLAGS  += -DOPENDMR_DELAY_LOG
 endif
 # make clean && make DEBUG=mic (or DEBUG=mic,p25): the logs and test functions of tools/debug, by group, as the RAM
-# allows (all of them do not fit: not mic,p25,modem, nor mic,modem with RX_CAPTURE). DEBUG=1 stops and lists them:
+# allows (all of them do not fit: not mic,p25,modem, nor mic,modem on its own either since the VFO sweep engine
+# (radio_sweep.c, always in) and PR #599's waterfall took some of the room this used to have). DEBUG=1 stops and
+# lists them:
 #   mic     the mic levels (miclevel.py)
 #   p25     the P25 tap and the delay log (p25_monitor.py, voice_delay.py, p25_txcheck.py: the receiver)
 #   modem   P25 capture, transmit log and test, NXDN AF capture (p25_phy.py, p25_txlog.py)
@@ -53,7 +142,8 @@ endif
 # (github.com/va3bpf/opendmr-languages cloned beside this repository) or DEBUG_LANG=path/xx.json.
 # make check-configs builds the usual configurations (CONFIGS) and prints the RAM each leaves.
 LANGUAGES ?= ../../opendmr-languages/languages
-PYTHON    ?= python3
+# python3, else python (Windows: python3 may be only the Store's stub)
+PYTHON    ?= $(shell python3 -c "print('python3')" 2>/dev/null || echo python)
 comma := ,
 DEBUG_GROUPS := mic p25 modem vocoder dmr
 DEBUG_CFLAGS_mic     := -DOPENDMR_DEBUG_MIC
@@ -97,13 +187,78 @@ LIBS    := -lm -lc -lgcc
 
 # Layers, see docs/architecture.md
 SRCDIRS := startup freertos freertos/portable/CK803 hal drivers dmr graphics graphics/fonts graphics/themes ui ui/text ui/widgets services app
-C_SRCS  := $(foreach d,$(SRCDIRS),$(wildcard $(d)/*.c))
+# OWN: cada modulo apagado (M17/DSTAR/DATOS/TIER3/MAPAS=0) saca sus archivos de la compilacion; services/stub_modulos.c
+# pone en su lugar funciones vacias para quien lo llama (ver las banderas OPENDMR_SIN_* mas arriba)
+SIN_MODOS :=
+ifneq ($(M17),1)
+SIN_MODOS += $(addprefix services/,m17_core.c m17_demod.c m17_radio.c c2enc.c c2dec.c)
+endif
+ifneq ($(DSTAR),1)
+SIN_MODOS += $(addprefix services/,dstar_core.c dstar_demod.c dstar_radio.c)
+endif
+ifneq ($(SSTV),1)
+SIN_MODOS += $(addprefix services/,sstv_rx.c sstv_tx.c sstv_demod.c sstv_modes.c sstv_store.c sstv_txgen.c sstv_view.c) \
+             app/sstv_screen.c
+endif
+ifneq ($(DATOS),1)
+SIN_MODOS += services/data_radio.c
+endif
+ifneq ($(TIER3),1)
+SIN_MODOS += services/t3_listen.c app/t3_zone.c
+else
+SRCDIRS += t3/dmr/trunk t3/fec
+endif
+ifneq ($(MAPAS),1)
+SIN_MODOS += app/map_view.c
+endif
+# P25 fase 1 (lectura convencional): p25_demod.c/p25_phy.c siguen siempre (los usan M17/NXDN/YSF/DMR también, y
+# Capacity Plus de PRIVADO=1 usa p25_tsbk.c); con P25=0, lo que se corta es services/p25_radio.c y sus bloqueos.
+ifneq ($(P25),1)
+SIN_MODOS += services/p25_radio.c services/p25_lockouts.c services/p25_adp.c services/p25_unit_id.c services/p25_rxonly.c \
+             services/p25_wacn.c
+endif
+ifneq ($(NXDN),1)
+SIN_MODOS += $(addprefix services/,nxdn_core.c nxdn_radio.c nxdn_id.c)
+endif
+ifneq ($(YSF),1)
+SIN_MODOS += $(addprefix services/,ysf_core.c ysf_radio.c ysf_gps.c)
+endif
+ifneq ($(GPS),1)
+SIN_MODOS += services/gps.c
+endif
+ifneq ($(SATELITES),1)
+SIN_MODOS += services/satellite.c
+endif
+# OWN: juegos. games_menu.c solo con JUEGOS=1 (si no, menus.c ni lo nombra); cada juego solo con su propia bandera,
+# dentro de JUEGOS=1 (si JUEGOS=0, SNAKE ya quedó en 0 más arriba, así que esto también lo saca).
+ifneq ($(JUEGOS),1)
+SIN_MODOS += app/games_menu.c
+endif
+ifneq ($(SNAKE),1)
+SIN_MODOS += app/snake_screen.c
+endif
+ifneq ($(PACMAN),1)
+SIN_MODOS += app/pacman_screen.c
+endif
+ifneq ($(TETRIS),1)
+SIN_MODOS += app/tetris_screen.c
+endif
+ifeq ($(PRIVADO),1)
+SRCDIRS += privado
+endif
+C_SRCS  := $(filter-out $(SIN_MODOS),$(foreach d,$(SRCDIRS),$(wildcard $(d)/*.c)))
 S_SRCS  := $(foreach d,$(SRCDIRS),$(wildcard $(d)/*.S))
 OBJS    := $(addprefix $(BUILD)/,$(C_SRCS:.c=.o) $(S_SRCS:.S=.o))            $(patsubst $(VOCODER)/%.c,$(BUILD)/vocoder/%.o,$(wildcard $(VOCODER)/*.c)) \
            $(patsubst $(P25CORE)/%.c,$(BUILD)/p25/%.o,$(P25_SRCS))
 
-all: $(TARGET)_BFUV32.bin $(TARGET).elf.asm check-cpu
+all: $(TARGET)_BFUV32.bin $(TARGET)_data.bin $(TARGET).elf.asm check-cpu $(AUSTRAL).bin $(AUSTRAL)_data.bin
 	$(SIZE) $(TARGET).elf
+
+# Plain copies of the two MiHandy actually asks for (opendmr.bin, opendmr_data.bin), named for the radio
+$(AUSTRAL).bin: $(TARGET).bin
+	cp $< $@
+$(AUSTRAL)_data.bin: $(TARGET)_data.bin
+	cp $< $@
 
 # The image must be CK803S code, and the check looks at the ELF because -mcpu alone is not enough: a toolchain without
 # the gcc driver (hand-built cc1 + as + ld wrappers) loses -mcpu and the multilib, links the ck810 libc/libgcc, whose
@@ -137,9 +292,18 @@ $(BUILD)/services/timezone_data.o: services/timezone-data/tzdb.bin
 $(TARGET).elf: $(OBJS) ckcpu.ld
 	$(CC) $(LDFLAGS) -o $@ $(OBJS) $(LIBS)
 
+# The firmware data (services/fwdata.h): the sections in the data flash, not in the program flash
+FWDATA_SECTIONS := .fwdata_header .vocoder_overlay .p25_overlay .m17_overlay .fwdata_glyphs
+
 # Nothing to flash is made before the check passes
 $(TARGET).bin: $(TARGET).elf check-cpu
-	$(OBJCOPY) -O binary $< $@
+	$(OBJCOPY) -O binary $(addprefix -R ,$(FWDATA_SECTIONS)) $< $@
+
+# The firmware data, to raw 0x200000 of the data flash, with its CRC put in the header
+$(TARGET)_data.bin: $(TARGET).elf check-cpu ../tools/image/fwdata_seal.py
+	$(OBJCOPY) -O binary $(addprefix -j ,$(FWDATA_SECTIONS)) $< $@.tmp
+	$(PYTHON) ../tools/image/fwdata_seal.py $@.tmp $@
+	rm -f $@.tmp
 
 # 256-byte header as the OpenDM32 releases: "BFUV32-V2", 0xFF padding, "END" at 0xFD (the loader skips it)
 $(TARGET)_BFUV32.bin: $(TARGET).bin
@@ -174,6 +338,14 @@ $(BUILD)/%.o: %.S
 # version for the radio info the CPS reads, so it is built every time too (the flag changes with git, which make does
 # not see)
 GITVERSION := $(shell git rev-parse --short HEAD 2>/dev/null)
+# The number that pairs the program with its firmware data (services/fwdata.c): a new one each build, as the overlays'
+# code calls into the program at the addresses of this link
+FWDATA_BUILD := $(shell $(PYTHON) -c "import os; print(os.urandom(4).hex())")
+ifeq ($(FWDATA_BUILD),)
+$(error no FWDATA_BUILD: $(PYTHON) did not run, give PYTHON=)
+endif
+$(BUILD)/services/fwdata.o: CFLAGS += -DFWDATA_BUILD=0x$(FWDATA_BUILD)u
+$(BUILD)/services/fwdata.o: FORCE
 $(BUILD)/app/firmware_info.o $(BUILD)/app/cli.o $(BUILD)/services/cable_link.o $(BUILD)/services/debug_log.o: CFLAGS += $(if $(GITVERSION),-DGITVERSION=$(GITVERSION))
 $(BUILD)/app/firmware_info.o $(BUILD)/app/cli.o $(BUILD)/services/cable_link.o $(BUILD)/services/debug_log.o: FORCE
 
@@ -189,7 +361,10 @@ endif
 # Every configuration still links (each in its own directory under build/check): RAM is tight
 # and the debug ones are not built otherwise. RAM free: g_top_irqstack to __update_area_start 0x44400 (ckcpu.ld)
 CONFIGS := default RX_CAPTURE=1 DELAY_LOG=1 DEBUG=mic DEBUG=p25 DEBUG=modem DEBUG=vocoder DEBUG=dmr \
-           DEBUG=mic,p25 DEBUG=mic,modem DEBUG=p25,modem
+           DEBUG=mic,p25 DEBUG=p25,modem \
+           M17=1 DSTAR=1 DATOS=0 TIER3=0 MAPAS=0 PRIVADO=1 \
+           P25=0 NXDN=0 YSF=0 GPS=0 SATELITES=0 JUEGOS=1 "JUEGOS=1 SNAKE=0" \
+           "JUEGOS=1 SNAKE=1 PACMAN=1 TETRIS=1"
 check-configs:
 	@rm -rf build/check; mkdir -p build/check; for c in $(CONFIGS); do \
 	  d=build/check/$$(echo $$c | tr ' =,' '-_+'); \

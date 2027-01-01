@@ -58,6 +58,8 @@
 #include "number_entry.h"
 #include "nxdn_id.h"
 #include "extra_options.h"
+#include "p25_unit_id.h"
+#include "p25_wacn.h"
 
 #define DIGITS     CODEPLUG_CONTACT_ID_DIGITS
 #define NAME_SIZE  48
@@ -94,6 +96,8 @@ static struct {
     bool own_only;
     bool nxdn;    // the own NXDN ID (own_only too)
     bool gateway; // the APRS-over-DMR gateway (own_only too)
+    bool p25_unit; // OWN: the own P25 unit ID (own_only too)
+    bool p25_wacn; // OWN: the own P25 WACN (own_only too)
     bool fresh;   // the DG-ID shown, nothing typed yet: a digit replaces it
     char digits[CODEPLUG_DTMF_CODE_LENGTH + 1]; // DIGITS of a number, or the DTMF code
     int length;
@@ -125,7 +129,9 @@ static void enter(void *arg)
     memset(&entry, 0, sizeof(entry));
     entry.nxdn = (arg == NUMBER_ENTRY_NXDN_ID);
     entry.gateway = (arg == NUMBER_ENTRY_APRS_GATEWAY);
-    entry.own_only = (arg == NUMBER_ENTRY_OWN_ID) || entry.nxdn || entry.gateway;
+    entry.p25_unit = (arg == NUMBER_ENTRY_P25_UNIT_ID);
+    entry.p25_wacn = (arg == NUMBER_ENTRY_P25_WACN);
+    entry.own_only = (arg == NUMBER_ENTRY_OWN_ID) || entry.nxdn || entry.gateway || entry.p25_unit || entry.p25_wacn;
     entry.type = entry.gateway ? ENTRY_GATEWAY
                               : (entry.own_only ? ENTRY_OWN_ID : ((arg == NUMBER_ENTRY_DTMF) ? ENTRY_DTMF : ENTRY_TG));
     if (arg == NUMBER_ENTRY_DGID) {
@@ -143,6 +149,10 @@ static void enter(void *arg)
         set_digits(nxdn_id_stored());
     } else if (entry.gateway) {
         set_digits(extra_options_aprs_dmr_gateway());
+    } else if (entry.p25_unit) {
+        set_digits(p25_unit_id_stored());
+    } else if (entry.p25_wacn) {
+        set_digits(p25_wacn_get());
     } else if (entry.own_only) {
         set_digits(codeplug_get_dmr_id());
     }
@@ -212,6 +222,26 @@ static void take(void)
         }
         ui_key_beep(SOUND_ACK);
         extra_options_set_aprs_dmr_gateway(value);
+        ui_pop();
+        return;
+    }
+    if (entry.p25_unit) { // 0: not set
+        if ((value != 0) && ((value < P25_UNIT_ID_MIN) || (value > P25_UNIT_ID_MAX))) {
+            ui_key_beep(SOUND_ERROR);
+            return;
+        }
+        ui_key_beep(SOUND_ACK);
+        p25_unit_id_set(value);
+        ui_pop();
+        return;
+    }
+    if (entry.p25_wacn) { // 0: not set
+        if ((value != 0) && ((value < P25_WACN_MIN) || (value > P25_WACN_MAX))) {
+            ui_key_beep(SOUND_ERROR);
+            return;
+        }
+        ui_key_beep(SOUND_ACK);
+        p25_wacn_set(value);
         ui_pop();
         return;
     }
@@ -517,8 +547,10 @@ static void draw(void)
         bars_draw_keys(text(TEXT_UI_OK), text(TEXT_UI_BACK));
         return;
     }
-    text_id_t label = entry.nxdn ? TEXT_NXDN_ID
-                                 : ((entry.type == ENTRY_GATEWAY) ? TEXT_APRS_GATEWAY : labels[entry.type]);
+    text_id_t label = entry.nxdn       ? TEXT_NXDN_ID
+                      : entry.p25_unit ? TEXT_P25_UNIT_ID
+                      : entry.p25_wacn ? TEXT_P25_WACN
+                                       : ((entry.type == ENTRY_GATEWAY) ? TEXT_APRS_GATEWAY : labels[entry.type]);
 
     draw_field(text(label), (entry.own_only ? NULL : text(TEXT_UI_HASH_TYPE)));
     memcpy(shown.digits, entry.digits, DIGITS);
@@ -527,8 +559,11 @@ static void draw(void)
 
     if ((entry.type == ENTRY_OWN_ID) || (entry.type == ENTRY_GATEWAY)) {
         snprintf(buffer, sizeof(buffer), "%s: %lu", text(TEXT_UI_NOW),
-                 (unsigned long)(entry.gateway ? extra_options_aprs_dmr_gateway()
-                                               : (entry.nxdn ? nxdn_id_get() : codeplug_get_dmr_id())));
+                 (unsigned long)(entry.gateway       ? extra_options_aprs_dmr_gateway()
+                                  : entry.nxdn        ? nxdn_id_get()
+                                  : entry.p25_unit    ? p25_unit_id_get()
+                                  : entry.p25_wacn    ? p25_wacn_get()
+                                                      : codeplug_get_dmr_id()));
         draw_text(WIDGET_SAFE, HINT_Y, buffer, &font_roboto17, FONT_ALIGN_LEFT, THEME_COLOUR_TEXT_LABEL);
         draw_note(text(TEXT_UI_OK_SAVE_ID));
     } else if (entry.type != ENTRY_ALL) {
